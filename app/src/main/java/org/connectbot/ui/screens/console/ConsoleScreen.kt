@@ -411,10 +411,11 @@ internal fun shouldShowSoftwareKeyboardForSessionOpen(
     !previousSessionOpen &&
     !hasHardwareKeyboard
 
+/** Also for a change of tmux tab, which keeps the host's bridge ID: then [T] is the window ID. */
 @VisibleForTesting
-internal fun shouldPreserveSoftwareKeyboardForBridgeChange(
-    previousBridgeId: UUID?,
-    currentBridgeId: UUID?,
+internal fun <T : Any> shouldPreserveSoftwareKeyboardForBridgeChange(
+    previousBridgeId: T?,
+    currentBridgeId: T?,
     showSoftwareKeyboard: Boolean,
     hasHardwareKeyboard: Boolean,
 ): Boolean = previousBridgeId != null &&
@@ -1010,6 +1011,24 @@ fun ConsoleScreen(
         viewModel.selectBridge(index)
     }
 
+    // A tab also changes without a tap: its window closed on the server, or the tmux prefix
+    // chose another one. The software keyboard stays as it was, as for a tap.
+    var previousTmuxWindowForImeState by remember { mutableStateOf<TmuxWindowId?>(null) }
+    LaunchedEffect(tmux?.selectedWindow) {
+        val window = tmux?.selectedWindow
+        if (
+            shouldPreserveSoftwareKeyboardForBridgeChange(
+                previousBridgeId = previousTmuxWindowForImeState,
+                currentBridgeId = window,
+                showSoftwareKeyboard = showSoftwareKeyboard,
+                hasHardwareKeyboard = hasHardwareKeyboard,
+            )
+        ) {
+            ignoreImeHiddenForBridgeId = currentBridgeId
+        }
+        previousTmuxWindowForImeState = window
+    }
+
     // Tabs of one host share its ID, so the bridge change rule above does not apply.
     fun selectTmuxWindowPreservingKeyboard(window: TmuxWindowId) {
         if (window != tmux?.selectedWindow && showSoftwareKeyboard && !hasHardwareKeyboard) {
@@ -1213,13 +1232,18 @@ fun ConsoleScreen(
     val tmuxRenameWindowFailed = stringResource(R.string.console_tmux_rename_window_failed)
     LaunchedEffect(tmux?.failure) {
         val failure = tmux?.failure ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(
-            when (failure.action) {
-                TmuxAction.NEW_WINDOW -> tmuxNewWindowFailed
-                TmuxAction.CLOSE_WINDOW -> tmuxCloseWindowFailed
-                TmuxAction.RENAME_WINDOW -> tmuxRenameWindowFailed
-            },
-        )
+        // Reported once: a console that comes back does not show it again.
+        viewModel.tmuxFailureShown(failure)
+        // Outside this effect, which the cleared failure ends.
+        coroutineScope.launch {
+            snackbarHostState.showSnackbar(
+                when (failure.action) {
+                    TmuxAction.NEW_WINDOW -> tmuxNewWindowFailed
+                    TmuxAction.CLOSE_WINDOW -> tmuxCloseWindowFailed
+                    TmuxAction.RENAME_WINDOW -> tmuxRenameWindowFailed
+                },
+            )
+        }
     }
 
     // Show snackbar when there's an error
@@ -1381,6 +1405,7 @@ fun ConsoleScreen(
                     onNewWindow = viewModel::newTmuxWindow,
                     directories = tmux.directories,
                     marks = tmux.tabMarks,
+                    prefixPending = tmux.prefixPending,
                 )
             }
             if (automationState.running || automationState.error != null) {

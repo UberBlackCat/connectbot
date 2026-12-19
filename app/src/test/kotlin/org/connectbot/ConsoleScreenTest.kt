@@ -26,6 +26,7 @@ import android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 import android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,9 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -116,6 +120,8 @@ import org.connectbot.ui.screens.console.ConsoleUiState
 import org.connectbot.ui.screens.console.ConsoleViewModel
 import org.connectbot.ui.screens.console.FontSizeNotice
 import org.connectbot.ui.screens.console.SessionPickerDialog
+import org.connectbot.ui.screens.console.TmuxAction
+import org.connectbot.ui.screens.console.TmuxActionFailure
 import org.connectbot.ui.theme.ConnectBotTheme
 import org.connectbot.util.HostConstants
 import org.connectbot.util.PreferenceConstants
@@ -1290,6 +1296,84 @@ class ConsoleScreenTest {
         composeTestRule.onNodeWithTag("tmux_tab_mark_@0", useUnmergedTree = true).assertDoesNotExist()
         composeTestRule.onNodeWithTag("tmux_tab_mark_@1", useUnmergedTree = true).assertDoesNotExist()
         other.assert(hasContentDescription("Bell").not())
+    }
+
+    @Test
+    fun softKeyboardStaysWhenTheServerClosesTheShownTmuxWindow() {
+        val console = showTmuxConsole(selected = 1)
+        val keyboard = shadowOf(composeTestRule.activity.getSystemService(InputMethodManager::class.java))
+        setImeInsets(visible = true)
+
+        // tmux closed window 1 on the server: the console shows window 0 without a tap.
+        console.state.update { it.copy(tmux = it.tmux?.copy(windows = it.tmux.windows.take(1), selectedWindow = TmuxWindowId(0))) }
+        composeTestRule.waitForIdle()
+        // Android hides the keyboard while the closed window's terminal goes away.
+        setImeInsets(visible = false)
+
+        assertTrue("The keyboard stays as the user left it", keyboard.isSoftInputVisible)
+    }
+
+    @Test
+    fun softKeyboardTheUserHidesStaysHiddenOnATmuxHost() {
+        showTmuxConsole(selected = 1)
+        val keyboard = shadowOf(composeTestRule.activity.getSystemService(InputMethodManager::class.java))
+        setImeInsets(visible = true)
+        assertTrue(keyboard.isSoftInputVisible)
+
+        // Back closes the keyboard while the tab stays: that is the user's choice.
+        setImeInsets(visible = false)
+
+        assertFalse(keyboard.isSoftInputVisible)
+    }
+
+    /** Reports the software keyboard as shown or hidden, as Android does through the window insets. */
+    private companion object {
+        /** Pixels of a software keyboard; any height above zero is a shown one. */
+        const val IME_HEIGHT = 600
+    }
+
+    private fun setImeInsets(visible: Boolean) {
+        composeTestRule.runOnIdle {
+            val ime = WindowInsetsCompat.Type.ime()
+            val insets = WindowInsetsCompat.Builder()
+                .setInsets(ime, Insets.of(0, 0, 0, if (visible) IME_HEIGHT else 0))
+                .setVisible(ime, visible)
+                .build()
+
+            // Compose reads the insets the view it draws in receives.
+            fun dispatch(view: View) {
+                if (view.javaClass.name.endsWith("AndroidComposeView")) ViewCompat.dispatchApplyWindowInsets(view, insets)
+                if (view is ViewGroup) for (i in 0 until view.childCount) dispatch(view.getChildAt(i))
+            }
+            dispatch(composeTestRule.activity.window.decorView)
+        }
+        composeTestRule.waitForIdle()
+    }
+
+    @Test
+    fun tmuxPrefixChipShowsWhileThePrefixWaits() {
+        val console = showTmuxConsole(selected = 0)
+        composeTestRule.onNodeWithTag("tmux_prefix_chip").assertDoesNotExist()
+
+        console.state.update { it.copy(tmux = it.tmux?.copy(prefixPending = true)) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tmux_prefix_chip").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.console_tmux_prefix_pending_description)).assertIsDisplayed()
+
+        console.state.update { it.copy(tmux = it.tmux?.copy(prefixPending = false)) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tmux_prefix_chip").assertDoesNotExist()
+    }
+
+    @Test
+    fun tmuxFailureIsShownOnceAndMarkedAsShown() {
+        val console = showTmuxConsole(selected = 0)
+        val failure = TmuxActionFailure(TmuxAction.NEW_WINDOW, 1)
+
+        console.state.update { it.copy(tmux = it.tmux?.copy(failure = failure)) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_tmux_new_window_failed)).assertIsDisplayed()
+        org.mockito.Mockito.verify(console.viewModel).tmuxFailureShown(failure)
     }
 
     private fun showPlainConsole(

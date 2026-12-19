@@ -172,6 +172,13 @@ data class Host(
     /** In tmux control mode: whether windows that are not shown get output too. */
     @ColumnInfo(name = "tmux_background_windows", defaultValue = "'LIVE'")
     val tmuxBackgroundWindows: TmuxBackgroundWindows = TmuxBackgroundWindows.LIVE,
+
+    /**
+     * In tmux control mode: the tmux prefix key the app emulates, such as `C-b`; empty to
+     * read it from tmux when attaching. See [org.connectbot.tmux.TmuxPrefixKey.parse].
+     */
+    @ColumnInfo(name = "tmux_prefix", defaultValue = "''")
+    val tmuxPrefix: String = "",
 ) {
     /**
      * Get the URI representation of this host (Java interop helper).

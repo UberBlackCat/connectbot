@@ -588,6 +588,14 @@
 	<string name="hostpref_tmux_background_windows_live">Live (notifications, unread marks)</string>
 	<!-- Option of hostpref_tmux_background_windows_title: only the tmux window shown in the console receives output; others are fetched again when shown. -->
 	<string name="hostpref_tmux_background_windows_shown_only">Only the shown window (saves data and battery)</string>
+	<!-- Label of the text field for the tmux prefix key the app emulates (for example C-b), below hostpref_tmux_background_windows_title; "prefix" is tmux's own term. -->
+	<string name="hostpref_tmux_prefix_title">tmux prefix</string>
+	<!-- Placeholder in the empty tmux prefix field (hostpref_tmux_prefix_title): an empty field means the prefix set in tmux is used. -->
+	<string name="hostpref_tmux_prefix_placeholder">From tmux</string>
+	<!-- Help text below the tmux prefix field (hostpref_tmux_prefix_title). Keep the key names (C-b, M-a) untranslated: tmux spells keys like this. -->
+	<string name="hostpref_tmux_prefix_summary">Empty: use the prefix set in tmux. Otherwise a key such as C-b or M-a</string>
+	<!-- Error below the tmux prefix field (hostpref_tmux_prefix_title) when tmux would not accept the key or a terminal cannot type it. Keep the key names untranslated. -->
+	<string name="hostpref_tmux_prefix_error">Use a key such as C-b, C-a, M-a or `</string>
 	<!-- Note in the post-login automation entry of the host editor while tmux control mode is on for the host. -->
 	<string name="hostpref_postlogin_tmux_note">Not run in tmux control mode</string>
 
@@ -762,6 +770,10 @@
 	<string name="console_tmux_tab_new_output">New output</string>
 	<!-- Content description of the bell icon beside a tmux tab's label: a program in the window rang the terminal bell while another tab was shown. -->
 	<string name="console_tmux_tab_bell">Bell</string>
+	<!-- Small chip in the tmux tab bar of the console while the tmux prefix key was typed and the app waits for the key after it (for example c for a new window). "prefix" is tmux's own term; keep it short. -->
+	<string name="console_tmux_prefix_pending">prefix</string>
+	<!-- Spoken description (accessibility) of the console_tmux_prefix_pending chip. -->
+	<string name="console_tmux_prefix_pending_description">tmux prefix pressed</string>
 	<!-- Content description of the "+" button at the end of the console's tmux tab bar that opens a new tmux window. -->
 	<string name="console_tmux_new_window">New tmux window</string>
 	<!-- Accessibility label of the long press on a tab of the console's tmux tab bar, which opens a menu to rename or close the window. -->

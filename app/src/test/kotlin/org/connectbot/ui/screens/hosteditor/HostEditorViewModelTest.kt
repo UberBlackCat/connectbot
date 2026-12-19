@@ -576,6 +576,41 @@ class HostEditorViewModelTest {
     }
 
     @Test
+    fun tmuxPrefixLoadsSavesAndBlocksSavingWhileTmuxWouldNotTypeIt() = runTest {
+        val hostId = UUID(0, 46)
+        val existingHost = Host(id = hostId, nickname = "tmux", protocol = "ssh", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxPrefix = "C-b")
+        `when`(repository.findHostById(hostId)).thenReturn(existingHost)
+        `when`(repository.saveHost(any(Host::class.java) ?: Host())).thenAnswer { it.arguments[0] as Host }
+
+        val viewModel = createViewModel(hostId)
+        advanceUntilIdle()
+        assertEquals("C-b", viewModel.uiState.value.tmuxPrefix)
+
+        for (prefix in listOf("C-[", "Escape", "ab", "None")) {
+            viewModel.updateTmuxPrefix(prefix)
+            assertFalse(prefix, viewModel.uiState.value.isTmuxPrefixValid)
+            assertFalse(prefix, viewModel.saveHost())
+        }
+        verify(repository, never()).saveHost(any(Host::class.java) ?: Host())
+
+        viewModel.updateTmuxPrefix(" M-a ")
+        assertTrue(viewModel.saveHost())
+        // Empty: read from tmux.
+        viewModel.updateTmuxPrefix("")
+        assertTrue(viewModel.uiState.value.isTmuxSettingValid)
+        assertTrue(viewModel.saveHost())
+        // Off, an invalid prefix is not used and not saved; the stored one stays.
+        viewModel.updateTmuxPrefix("C-[")
+        viewModel.updateTmuxControlMode(false)
+        assertTrue(viewModel.saveHost())
+
+        val hostCaptor = ArgumentCaptor.forClass(Host::class.java)
+        verify(repository, times(3)).saveHost(hostCaptor.capture() ?: Host())
+        assertEquals(listOf("M-a", "", "C-b"), hostCaptor.allValues.map { it.tmuxPrefix })
+        assertEquals("", Host().tmuxPrefix)
+    }
+
+    @Test
     fun tmuxControlModeIsOnlyAvailableForSshHostsThatStartASession() = runTest {
         val viewModel = createViewModel()
         advanceUntilIdle()

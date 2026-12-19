@@ -195,6 +195,23 @@ class SessionSwipeNavigationTest {
     }
 
     @Test
+    fun softKeyboardStaysWhenTheTmuxTabChangesWithoutATap() {
+        // The shown window closed on the server, or the tmux prefix chose another tab.
+        assertTrue(
+            shouldPreserveSoftwareKeyboardForBridgeChange(
+                previousBridgeId = TmuxWindowId(1),
+                currentBridgeId = TmuxWindowId(0),
+                showSoftwareKeyboard = true,
+                hasHardwareKeyboard = false,
+            ),
+        )
+        // The first tab of a host, and the same tab again, are no change.
+        assertFalse(shouldPreserveSoftwareKeyboardForBridgeChange(null, TmuxWindowId(0), showSoftwareKeyboard = true, hasHardwareKeyboard = false))
+        assertFalse(shouldPreserveSoftwareKeyboardForBridgeChange(TmuxWindowId(0), TmuxWindowId(0), showSoftwareKeyboard = true, hasHardwareKeyboard = false))
+        assertFalse(shouldPreserveSoftwareKeyboardForBridgeChange(TmuxWindowId(1), TmuxWindowId(0), showSoftwareKeyboard = false, hasHardwareKeyboard = false))
+    }
+
+    @Test
     fun swipeOnATmuxHostMovesBetweenItsTabsAndStopsAtTheLast() {
         val windows = (0..2).map { TmuxWindow(TmuxWindowId(it), it, "w$it", TmuxPaneId(it), mock(TerminalBridge::class.java)) }
         val hosts = listOf(mock(TerminalBridge::class.java), mock(TerminalBridge::class.java))

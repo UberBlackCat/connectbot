@@ -165,7 +165,11 @@ class TerminalBridge {
             completion?.completeExceptionally(IOException("Transport operation queue closed"))
         }
 
-        data class WriteData(val data: ByteArray, override val completion: CompletableDeferred<Unit>? = null, val keyboard: Boolean = false, val transfer: Boolean = false, val abort: Boolean = false) : TransportOperation()
+        /**
+         * [typed]: the user typed it on a keyboard or the key bar; [ctrlKey]: it is the control
+         * byte of a key typed with Ctrl. See [AbsTransport.writeTypedInput].
+         */
+        data class WriteData(val data: ByteArray, override val completion: CompletableDeferred<Unit>? = null, val keyboard: Boolean = false, val transfer: Boolean = false, val abort: Boolean = false, val typed: Boolean = false, val ctrlKey: Boolean = false) : TransportOperation()
         data class Barrier(override val completion: CompletableDeferred<Unit>) : TransportOperation()
         data class SetDimensions(val columns: Int, val rows: Int, val width: Int, val height: Int) : TransportOperation()
         class Flush : TransportOperation()
@@ -191,6 +195,9 @@ class TerminalBridge {
     private val semanticInputMutex = Mutex()
 
     @Volatile private var semanticInputConnection: InputConnection? = null
+
+    /** Whether the key [semanticInputConnection] dispatches was typed on the key bar, not run by a macro or automation. */
+    @Volatile private var semanticInputTyped = false
 
     private fun captureInputConnection(): InputConnection = synchronized(this) {
         InputConnection(transport, inputGeneration.get())
@@ -225,11 +232,11 @@ class TerminalBridge {
         automationRunner?.output?.append(text)
     }
 
-    private suspend fun awaitTransportWrite(data: ByteArray? = null, connection: InputConnection) {
+    private suspend fun awaitTransportWrite(data: ByteArray? = null, connection: InputConnection, typed: Boolean = false, ctrlKey: Boolean = false) {
         checkInputConnection(connection)
         val completion = CompletableDeferred<Unit>()
         try {
-            val operation = if (data != null) TransportOperation.WriteData(data, completion) else TransportOperation.Barrier(completion)
+            val operation = if (data != null) TransportOperation.WriteData(data, completion, typed = typed, ctrlKey = ctrlKey) else TransportOperation.Barrier(completion)
             enqueueTransportOperation(operation, connection)
             completion.await()
         } catch (e: CancellationException) {
@@ -238,10 +245,11 @@ class TerminalBridge {
         }
     }
 
-    private suspend fun dispatchSemanticInput(connection: InputConnection, action: () -> Unit) = semanticInputMutex.withLock {
+    private suspend fun dispatchSemanticInput(connection: InputConnection, typed: Boolean = false, action: () -> Unit) = semanticInputMutex.withLock {
         // Drain earlier callbacks before binding this dispatch to its captured connection.
         awaitKeyboardOutput()
         checkInputConnection(connection)
+        semanticInputTyped = typed
         semanticInputConnection = connection
         try {
             action()
@@ -251,21 +259,23 @@ class TerminalBridge {
             withContext(NonCancellable) {
                 awaitKeyboardOutput()
                 semanticInputConnection = null
+                semanticInputTyped = false
             }
         }
         awaitTransportWrite(connection = connection)
     }
 
-    private suspend fun dispatchTerminalKey(key: Int, modifiers: Int, connection: InputConnection) {
+    /** Sends [key]; [typed] when the user pressed it on the key bar rather than a macro or automation. */
+    private suspend fun dispatchTerminalKey(key: Int, modifiers: Int, connection: InputConnection, typed: Boolean = false) {
         require(AutomationKeySupport.isSupported(key, modifiers))
         if (AutomationKeySupport.isCharacterKey(key)) {
             if (modifiers == TerminalKeyModifiers.CTRL && AutomationKeySupport.hasControlCode(key)) {
-                awaitTransportWrite(byteArrayOf(AutomationKeySupport.controlCodeForCharacter(key).toByte()), connection)
+                awaitTransportWrite(byteArrayOf(AutomationKeySupport.controlCodeForCharacter(key).toByte()), connection, typed, ctrlKey = true)
             } else {
-                dispatchSemanticInput(connection) { terminalEmulator.dispatchCharacter(modifiers, AutomationKeySupport.characterCodePoint(key)) }
+                dispatchSemanticInput(connection, typed) { terminalEmulator.dispatchCharacter(modifiers, AutomationKeySupport.characterCodePoint(key)) }
             }
         } else {
-            dispatchSemanticInput(connection) { terminalEmulator.dispatchKey(modifiers, key) }
+            dispatchSemanticInput(connection, typed) { terminalEmulator.dispatchKey(modifiers, key) }
         }
     }
 
@@ -580,7 +590,10 @@ class TerminalBridge {
             defaultForeground = Color(defaultFgColor),
             defaultBackground = Color(defaultBgColor),
             onKeyboardInput = { data ->
-                enqueueTransportOperation(TransportOperation.WriteData(data, keyboard = true), semanticInputConnection)
+                // Without a dispatch of the app's own, the user typed it into the terminal.
+                val connection = semanticInputConnection
+                val typed = connection == null || semanticInputTyped
+                enqueueTransportOperation(TransportOperation.WriteData(data, keyboard = true, typed = typed), connection)
             },
             onBell = {
                 // The tmux session marks the tab of a window that rang while not shown.
@@ -664,6 +677,8 @@ class TerminalBridge {
                                 t.writeTransferAbort(operation.data)
                             } else if (operation.transfer) {
                                 t.writeTransfer(operation.data)
+                            } else if (operation.typed) {
+                                t.writeTypedInput(operation.data, operation.keyboard, operation.ctrlKey)
                             } else if (operation.keyboard) {
                                 t.writeKeyboardInput(operation.data)
                             } else {
@@ -1014,6 +1029,8 @@ class TerminalBridge {
         val modifiers: Int = 0,
         val macro: String? = null,
         val keyDefinition: String? = null,
+        /** A key the user pressed on the key bar, as opposed to one an automation sends. */
+        val typed: Boolean = false,
     )
     private val configuredInputs = Channel<ConfiguredInput>(Channel.UNLIMITED)
     val keyboardErrors = MutableSharedFlow<String>(extraBufferCapacity = 1)
@@ -1055,7 +1072,7 @@ class TerminalBridge {
         checkInputConnection(connection)
         if (input.key != null) {
             val presetModifiers = KeyboardActions.presetModifiers(input.key, input.keyDefinition)
-            dispatchTerminalKey(KeyboardActions.key(input.key), input.modifiers or presetModifiers, connection)
+            dispatchTerminalKey(KeyboardActions.key(input.key), input.modifiers or presetModifiers, connection, input.typed)
             return
         }
         runKeyboardMacro(
@@ -1093,7 +1110,7 @@ class TerminalBridge {
         val modifiers = if (target == "escape" || target == "tab") 0 else keyHandler.modifiersForKeyboard()
         keyHandler.clearTransients()
         configuredInputProcessor
-        configuredInputs.trySend(ConfiguredInput(connection, key = target, modifiers = modifiers, keyDefinition = keyDefinition))
+        configuredInputs.trySend(ConfiguredInput(connection, key = target, modifiers = modifiers, keyDefinition = keyDefinition, typed = true))
     }
 
     fun sendKeyboardMacro(document: String) {

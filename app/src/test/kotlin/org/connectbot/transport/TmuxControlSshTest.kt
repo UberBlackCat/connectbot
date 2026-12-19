@@ -42,6 +42,8 @@ import org.connectbot.sshlib.SessionExit
 import org.connectbot.sshlib.SshClient
 import org.connectbot.sshlib.SshSession
 import org.connectbot.tmux.TmuxCommands
+import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxPrefixKey
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -106,6 +108,49 @@ class TmuxControlSshTest {
         verify(bridge).onConnected()
         verify(bridge).outputLine(res.getString(R.string.terminal_tmux_attached, "work"))
         assertFalse(tmuxChannel.closed)
+        ssh.stopForTest()
+    }
+
+    @Test
+    fun prefixIsReadFromTmuxUnlessTheHostSetsOne() = runTest {
+        openSessions()
+        val ssh = transport()
+        attach(ssh)
+        val showPrefix = TmuxCommands.showOption("prefix")
+        // The question goes out before the session's own first command.
+        assertEquals(showPrefix + "\n", tmuxChannel.written.first())
+        val session = attachedSession()
+        assertNull(session.prefix.prefixKey)
+
+        tmuxChannel.server("%begin 1 2 1\r\nC-j\r\n%end 1 2 1\r\n")
+        runCurrent()
+        assertEquals(TmuxPrefixKey.parse("C-j"), session.prefix.prefixKey)
+        ssh.stopForTest()
+    }
+
+    @Test
+    fun hostPrefixIsUsedWithoutAskingTmux() = runTest {
+        openSessions()
+        val ssh = transport(Host(hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxPrefix = "C-b"))
+        attach(ssh)
+
+        assertTrue(tmuxChannel.written.none { it.startsWith("show-options") })
+        assertEquals(TmuxPrefixKey.parse("C-b"), attachedSession().prefix.prefixKey)
+        ssh.stopForTest()
+    }
+
+    @Test
+    fun invalidHostPrefixFallsBackToThePrefixOfTmux() = runTest {
+        openSessions()
+        // Such as from an imported host file: the editor would not have saved it.
+        val ssh = transport(Host(hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxPrefix = "F12"))
+        attach(ssh)
+
+        assertEquals(TmuxCommands.showOption("prefix") + "\n", tmuxChannel.written.first())
+        val session = attachedSession()
+        tmuxChannel.server("%begin 1 2 1\r\nC-j\r\n%end 1 2 1\r\n")
+        runCurrent()
+        assertEquals(TmuxPrefixKey.parse("C-j"), session.prefix.prefixKey)
         ssh.stopForTest()
     }
 
@@ -277,6 +322,8 @@ class TmuxControlSshTest {
         tmuxChannel.stdout.close()
         close()
     }
+
+    private fun attachedSession() = bridgeCalls("setTmuxSession").single().arguments[0] as TmuxControlSession
 
     private fun fallback(reason: Int, vararg args: Any) = res.getString(R.string.terminal_tmux_fallback, res.getString(reason, *args))
 

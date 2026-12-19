@@ -163,7 +163,7 @@ class HostConfigJsonTest {
     @Test
     fun tmuxControlModeSurvivesJsonRoundTrip() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        database.hostDao().insert(Host(nickname = "tmux", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxBackgroundWindows = TmuxBackgroundWindows.SHOWN_ONLY))
+        database.hostDao().insert(Host(nickname = "tmux", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxBackgroundWindows = TmuxBackgroundWindows.SHOWN_ONLY, tmuxPrefix = "M-a"))
         val json = HostConfigJson.exportToJson(context, database).first
         database.clearAllTables()
         HostConfigJson.importFromJson(context, database, json)
@@ -171,5 +171,6 @@ class HostConfigJsonTest {
         assertThat(restored.tmuxControlMode).isTrue()
         assertThat(restored.tmuxSessionName).isEqualTo("work")
         assertThat(restored.tmuxBackgroundWindows).isEqualTo(TmuxBackgroundWindows.SHOWN_ONLY)
+        assertThat(restored.tmuxPrefix).isEqualTo("M-a")
     }
 }

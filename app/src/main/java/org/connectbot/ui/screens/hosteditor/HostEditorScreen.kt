@@ -168,6 +168,7 @@ fun HostEditorScreen(
         onTmuxControlModeChange = viewModel::updateTmuxControlMode,
         onTmuxSessionNameChange = viewModel::updateTmuxSessionName,
         onTmuxBackgroundWindowsChange = viewModel::updateTmuxBackgroundWindows,
+        onTmuxPrefixChange = viewModel::updateTmuxPrefix,
         onEditAutomation = { if (uiState.hostId == EntityIds.NONE) showDraftAutomation = true else onNavigateToAutomation(uiState.hostId) },
         keyboardContent = {
             HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
@@ -248,6 +249,7 @@ fun HostEditorScreenContent(
     onTmuxControlModeChange: (Boolean) -> Unit = {},
     onTmuxSessionNameChange: (String) -> Unit = {},
     onTmuxBackgroundWindowsChange: (TmuxBackgroundWindows) -> Unit = {},
+    onTmuxPrefixChange: (String) -> Unit = {},
     reviewCryptoPolicy: Boolean = false,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -729,6 +731,29 @@ fun HostEditorScreenContent(
                         ),
                         onSelect = onTmuxBackgroundWindowsChange,
                         modifier = Modifier.testTag("tmux_background_windows_field"),
+                    )
+                    OutlinedTextField(
+                        value = uiState.tmuxPrefix,
+                        onValueChange = onTmuxPrefixChange,
+                        label = { Text(stringResource(R.string.hostpref_tmux_prefix_title)) },
+                        placeholder = { Text(stringResource(R.string.hostpref_tmux_prefix_placeholder)) },
+                        isError = !uiState.isTmuxPrefixValid,
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (uiState.isTmuxPrefixValid) {
+                                        R.string.hostpref_tmux_prefix_summary
+                                    } else {
+                                        R.string.hostpref_tmux_prefix_error
+                                    },
+                                ),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("tmux_prefix_field"),
+                        singleLine = true,
                     )
                 }
             }

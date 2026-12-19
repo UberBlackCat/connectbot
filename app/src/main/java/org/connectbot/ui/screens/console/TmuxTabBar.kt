@@ -72,6 +72,7 @@ import org.connectbot.ui.components.FocusableAlertDialog
 internal object TmuxTabBarTestTags {
     const val TAB_BAR = "tmux_tab_bar"
     const val RENAME_FIELD = "tmux_rename_field"
+    const val PREFIX_CHIP = "tmux_prefix_chip"
 
     fun tab(window: TmuxWindowId) = "tmux_tab_$window"
 
@@ -83,7 +84,8 @@ internal object TmuxTabBarTestTags {
  * and a button for a new window. A tab names the window's directory from
  * [directories] when its shell reported one, and is marked from [marks] when its
  * window had output or rang the bell while it was not shown. A long press on a tab
- * offers to rename or close its window.
+ * offers to rename or close its window. While [prefixPending], a chip says that the
+ * tmux prefix was typed and the next key goes to it.
  */
 @Composable
 internal fun TmuxTabBar(
@@ -98,6 +100,7 @@ internal fun TmuxTabBar(
     modifier: Modifier = Modifier,
     directories: Map<TmuxWindowId, String> = emptyMap(),
     marks: Map<TmuxWindowId, TmuxWindowActivity> = emptyMap(),
+    prefixPending: Boolean = false,
 ) {
     Surface(
         modifier = modifier
@@ -149,10 +152,32 @@ internal fun TmuxTabBar(
                     }
                 }
             }
+            if (prefixPending) TmuxPrefixChip()
             IconButton(onClick = onNewWindow) {
                 Icon(Icons.Default.Add, contentDescription = stringResource(R.string.console_tmux_new_window))
             }
         }
+    }
+}
+
+/** Shown while the tmux prefix waits for the key after it; the next key clears it. */
+@Composable
+private fun TmuxPrefixChip() {
+    val description = stringResource(R.string.console_tmux_prefix_pending_description)
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+        modifier = Modifier
+            .padding(start = 8.dp)
+            .semantics { contentDescription = description }
+            .testTag(TmuxTabBarTestTags.PREFIX_CHIP),
+    ) {
+        Text(
+            text = stringResource(R.string.console_tmux_prefix_pending),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 }
 

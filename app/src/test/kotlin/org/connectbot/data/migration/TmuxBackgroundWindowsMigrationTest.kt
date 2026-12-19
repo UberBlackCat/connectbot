@@ -64,7 +64,7 @@ class TmuxBackgroundWindowsMigrationTest {
         val database = Room.databaseBuilder(context, ConnectBotDatabase::class.java, name).build()
         try {
             val host = database.hostDao().getAll().single()
-            assertEquals(24, database.openHelper.writableDatabase.version)
+            assertEquals(25, database.openHelper.writableDatabase.version)
             assertEquals(id, host.id)
             assertEquals(true, host.tmuxControlMode)
             assertEquals("work", host.tmuxSessionName)

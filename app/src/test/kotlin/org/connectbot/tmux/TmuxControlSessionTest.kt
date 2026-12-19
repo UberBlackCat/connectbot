@@ -18,6 +18,7 @@
 package org.connectbot.tmux
 
 import android.app.Application
+import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -35,12 +36,16 @@ import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.DisconnectReason
 import org.connectbot.service.TerminalBridge
+import org.connectbot.service.TerminalKeyListener
 import org.connectbot.service.TerminalManager
 import org.connectbot.sshlib.SshSession
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
+import org.connectbot.terminal.TerminalKeyCatalog
+import org.connectbot.terminal.VTermKey
 import org.connectbot.transport.SSH
 import org.connectbot.transport.TmuxControlSsh
+import org.connectbot.util.TerminalKeyModifiers
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,8 +55,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.MockedConstruction
 import org.mockito.Mockito.RETURNS_DEEP_STUBS
+import org.mockito.Mockito.doAnswer
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.mockConstruction
 import org.mockito.Mockito.mockingDetails
@@ -59,6 +66,7 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -93,6 +101,15 @@ class TmuxControlSessionTest {
         emulators = mockConstruction(Class.forName("org.connectbot.terminal.TerminalEmulatorImpl")) { emulator, context ->
             `when`((emulator as TerminalEmulator).dimensions).thenReturn(TerminalDimensions(24, 80))
             emulatorCallbacks[emulator] = context.arguments()
+            // Keys the app dispatches come back through the keyboard callback, as libvterm writes them.
+            doAnswer {
+                keyboardOf(emulator)(libvtermKey(it.arguments[1] as Int))
+                null
+            }.`when`(emulator).dispatchKey(anyInt(), anyInt())
+            doAnswer {
+                keyboardOf(emulator)(libvtermCharacter(it.arguments[0] as Int, it.arguments[1] as Int))
+                null
+            }.`when`(emulator).dispatchCharacter(anyInt(), anyInt())
         }
         manager = mock(TerminalManager::class.java, RETURNS_DEEP_STUBS)
         val profile = Profile(name = "test")
@@ -256,9 +273,7 @@ class TmuxControlSessionTest {
         attachTwoWindows()
         sent.clear()
 
-        // The emulator's keyboard callback is the first function its constructor receives.
-        @Suppress("UNCHECKED_CAST")
-        val keyboard = emulatorCallbacks.getValue(window(0).bridge.terminalEmulator).first { it is Function1<*, *> } as (ByteArray) -> Unit
+        val keyboard = keyboardOf(window(0).bridge.terminalEmulator)
         keyboard("q".encodeToByteArray())
         runCurrent()
 
@@ -792,6 +807,140 @@ class TmuxControlSessionTest {
     }
 
     @Test
+    fun ownPauseEchoedBeforeItsReplyIsNotContinuedAgain() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+        val chunk = "y".repeat(64 * 1024)
+        feedAtOnce(List(20) { "%extended-output %0 0 : $chunk" })
+        // The terminal caught up before tmux answered the pause: continued and captured once.
+        assertEquals(listOf(pause(0), resume(0)) + captureCommands(0, 0), sent)
+
+        // A tmux that echoes the pause before its reply: still this client's own pause.
+        feed("%pause %0")
+        assertEquals(listOf(pause(0), resume(0)) + captureCommands(0, 0), sent)
+        reply()
+        reply()
+        noAlternateScreen()
+        reply("caught up")
+        reply(pane(0, 0, active = true))
+        assertEquals(listOf(pause(0), resume(0)) + captureCommands(0, 0), sent)
+
+        // A pause tmux sends after that reply is its own: continued and captured.
+        sent.clear()
+        feed("%pause %0")
+        assertEquals(listOf(resume(0)) + captureCommands(0, 0), sent)
+    }
+
+    @Test
+    fun typedKeysGoThroughThePrefixAndPastedTextDoesNot() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        val commands = mutableListOf<TmuxPrefixCommand>()
+        engineScope.launch { session.prefix.commands.collect { commands += it } }
+        runCurrent()
+        val bridge = window(0).bridge
+        val keyboard = keyboardOf(bridge.terminalEmulator)
+        sent.clear()
+
+        // Typed in the terminal (libvterm's C-j), then c: the app's new window; nothing reaches the pane.
+        keyboard(CTRL_J)
+        runCurrent()
+        assertTrue(session.prefix.pending.value)
+        keyboard("c".encodeToByteArray())
+        runCurrent()
+        assertEquals(emptyList<String>(), sent)
+        assertEquals(listOf<TmuxPrefixCommand>(TmuxPrefixCommand.NewWindow), commands)
+        assertFalse(session.prefix.pending.value)
+
+        // Pasted text is never taken for the prefix, nor for the key after it.
+        bridge.injectString("\n")
+        runCurrent()
+        assertEquals(listOf("send-keys -H -t %0 0a"), sent)
+        assertFalse(session.prefix.pending.value)
+        keyboard(CTRL_J)
+        bridge.injectString("c")
+        runCurrent()
+        assertTrue("Still waiting for a typed key", session.prefix.pending.value)
+        // Typed twice: the prefix itself reaches the pane.
+        keyboard(CTRL_J)
+        runCurrent()
+        assertEquals(listOf("send-keys -H -t %0 0a", "send-keys -H -t %0 63", "send-keys -H -t %0 0a"), sent)
+
+        // Ctrl on the key bar and a key bar key are typed too.
+        sent.clear()
+        bridge.keyHandler.metaPress(TerminalKeyListener.CTRL_ON, forceSticky = true)
+        bridge.sendConfiguredKey(TerminalKeyCatalog.characterKey('j').target)
+        runCurrent()
+        assertTrue(session.prefix.pending.value)
+        keyboard("x".encodeToByteArray())
+        runCurrent()
+        // An unknown key follows the prefix to the pane.
+        assertEquals(listOf("send-keys -H -t %0 0a 78"), sent)
+        assertEquals(1, commands.size)
+    }
+
+    @Test
+    fun enterIsNeverTheCtrlJPrefix() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        runCurrent()
+        val bridge = window(0).bridge
+        val keyboard = keyboardOf(bridge.terminalEmulator)
+        sent.clear()
+
+        // Enter from a keyboard is CR; a newline the keyboard commits as text arrives as a lone LF.
+        keyboard(byteArrayOf(0x0d))
+        keyboard(byteArrayOf(0x0a))
+        runCurrent()
+        // The key bar's Enter.
+        bridge.sendConfiguredKey("enter")
+        settle()
+        assertEquals(listOf("send-keys -H -t %0 0d", "send-keys -H -t %0 0a", "send-keys -H -t %0 0d"), sent)
+        assertFalse(session.prefix.pending.value)
+
+        // While the prefix waits, Enter has no command: it follows the prefix, and the chip goes.
+        sent.clear()
+        keyboard(CTRL_J)
+        runCurrent()
+        assertTrue(session.prefix.pending.value)
+        keyboard(byteArrayOf(0x0a))
+        runCurrent()
+        assertEquals(listOf("send-keys -H -t %0 0a 0a"), sent)
+        assertFalse(session.prefix.pending.value)
+        keyboard(CTRL_J)
+        bridge.sendConfiguredKey("enter")
+        settle()
+        assertEquals(listOf("send-keys -H -t %0 0a 0a", "send-keys -H -t %0 0a 0d"), sent)
+        assertFalse(session.prefix.pending.value)
+    }
+
+    @Test
+    fun keysTheAppDispatchesAreTypedOnlyFromTheKeyBar() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        runCurrent()
+        val bridge = window(0).bridge
+        val keyboard = keyboardOf(bridge.terminalEmulator)
+        sent.clear()
+
+        // A macro that types C-j, as a key and as bytes: it reaches the pane, the prefix stays idle.
+        bridge.sendKeyboardMacro("""{"version":1,"actions":[{"type":"key","character":"j","modifiers":["ctrl"]},{"type":"bytes","hex":"0a"}]}""")
+        settle()
+        assertEquals(listOf("send-keys -H -t %0 1b 5b 31 30 36 3b 35 75", "send-keys -H -t %0 0a"), sent)
+        assertFalse(session.prefix.pending.value)
+
+        // The key bar's Escape goes through the same dispatch, but the user pressed it: it cancels.
+        sent.clear()
+        keyboard(CTRL_J)
+        runCurrent()
+        assertTrue(session.prefix.pending.value)
+        bridge.sendConfiguredKey("escape")
+        settle()
+        assertEquals(emptyList<String>(), sent)
+        assertFalse(session.prefix.pending.value)
+    }
+
+    @Test
     fun liveWindowsNotShownAreMarkedForOutputAndBells() = runTest(io) {
         attachTwoWindows()
         session.showWindow(TmuxWindowId(0))
@@ -908,6 +1057,37 @@ class TmuxControlSessionTest {
         assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
         // Never `off`: tmux 3.6 keeps an off pane's output and crashes turning a busy pane off.
         assertTrue(writes.flatten().none { it.endsWith(":off'") || it.endsWith(":on'") })
+    }
+
+    /** Runs the app's key dispatch to its end: its coroutines and the main looper it waits on. */
+    private fun TestScope.settle() {
+        repeat(SETTLE_ROUNDS) {
+            runCurrent()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        runCurrent()
+    }
+
+    /** What libvterm writes for [key] without modifiers; only the keys these tests press. */
+    private fun libvtermKey(key: Int): ByteArray = when (key) {
+        VTermKey.ENTER -> byteArrayOf(0x0d)
+        VTermKey.TAB -> byteArrayOf(0x09)
+        VTermKey.ESCAPE -> byteArrayOf(0x1b)
+        else -> error("key $key")
+    }
+
+    /** What libvterm writes for [codepoint] with [modifiers]: CSI u for Ctrl with i, j and m. */
+    private fun libvtermCharacter(modifiers: Int, codepoint: Int): ByteArray = when {
+        modifiers == 0 -> String(Character.toChars(codepoint)).encodeToByteArray()
+        modifiers == TerminalKeyModifiers.CTRL && codepoint.toChar() in "ijm" -> "\u001b[$codepoint;5u".encodeToByteArray()
+        modifiers == TerminalKeyModifiers.CTRL && codepoint.toChar() in 'a'..'z' -> byteArrayOf((codepoint and 0x1f).toByte())
+        else -> error("modifiers $modifiers with $codepoint")
+    }
+
+    /** The emulator's keyboard callback, the first function its constructor receives: what the user types. */
+    private fun keyboardOf(emulator: Any): (ByteArray) -> Unit {
+        @Suppress("UNCHECKED_CAST")
+        return emulatorCallbacks.getValue(emulator).first { it is Function1<*, *> } as (ByteArray) -> Unit
     }
 
     private fun pause(pane: Int) = TmuxCommands.paneOutput(TmuxPaneId(pane), TmuxCommands.PaneOutput.PAUSE)
@@ -1041,6 +1221,12 @@ class TmuxControlSessionTest {
     private companion object {
         /** What every capture starts with: main screen, soft reset, cleared screen and scrollback. */
         const val RESET_SCREEN = "\u001b[?1049l\u001b[!p\u001b[H\u001b[2J\u001b[3J"
+
+        /** C-j as libvterm writes it for a keyboard, apart from Enter's line feed. */
+        val CTRL_J = "\u001b[106;5u".encodeToByteArray()
+
+        /** Rounds of coroutines and main looper a dispatched key needs; more do no harm. */
+        const val SETTLE_ROUNDS = 5
     }
 
     private fun emulatorText(bridge: TerminalBridge): String {

@@ -55,6 +55,7 @@ import org.connectbot.sshlib.AlgorithmCategory
 import org.connectbot.sshlib.SshAlgorithm
 import org.connectbot.sshlib.SshCryptoPolicy
 import org.connectbot.tmux.TmuxCommands
+import org.connectbot.tmux.TmuxPrefixKey
 import org.connectbot.transport.Transport
 import org.connectbot.ui.screens.automation.AutomationDraftCodec
 import org.connectbot.util.CryptoProviderState
@@ -92,6 +93,8 @@ data class HostEditorUiState(
     val tmuxControlMode: Boolean = false,
     val tmuxSessionName: String = TmuxCommands.DEFAULT_SESSION_NAME,
     val tmuxBackgroundWindows: TmuxBackgroundWindows = TmuxBackgroundWindows.LIVE,
+    /** The tmux prefix the app emulates; empty to read it from tmux. */
+    val tmuxPrefix: String = "",
     val automationCount: Int = 0,
     val jumpHostId: UUID? = null,
     val availableJumpHosts: List<Host> = emptyList(),
@@ -124,9 +127,13 @@ data class HostEditorUiState(
     val isTmuxSessionNameValid: Boolean
         get() = TmuxCommands.isValidSessionName(tmuxSessionName)
 
-    /** False while control mode is on with a session name tmux would not accept. */
+    /** Empty, or a key [TmuxPrefixKey.parse] reads. */
+    val isTmuxPrefixValid: Boolean
+        get() = tmuxPrefix.isBlank() || TmuxPrefixKey.parse(tmuxPrefix) != null
+
+    /** False while control mode is on with a session name or prefix tmux would not accept. */
     val isTmuxSettingValid: Boolean
-        get() = !isTmuxControlModeAvailable || !tmuxControlMode || isTmuxSessionNameValid
+        get() = !isTmuxControlModeAvailable || !tmuxControlMode || (isTmuxSessionNameValid && isTmuxPrefixValid)
 }
 
 @HiltViewModel
@@ -259,6 +266,7 @@ class HostEditorViewModel @Inject constructor(
                             tmuxControlMode = host.tmuxControlMode,
                             tmuxSessionName = host.tmuxSessionName,
                             tmuxBackgroundWindows = host.tmuxBackgroundWindows,
+                            tmuxPrefix = host.tmuxPrefix,
                             jumpHostId = host.jumpHostId,
                             ipVersion = host.ipVersion,
                             telnetEchoMode = host.telnetEchoMode,
@@ -457,6 +465,10 @@ class HostEditorViewModel @Inject constructor(
         _uiState.update { it.copy(tmuxBackgroundWindows = value, hasUnsavedChanges = true) }
     }
 
+    fun updateTmuxPrefix(value: String) {
+        _uiState.update { it.copy(tmuxPrefix = value, hasUnsavedChanges = true) }
+    }
+
     fun updateJumpHostId(value: UUID?) {
         _uiState.update { it.copy(jumpHostId = value, hasUnsavedChanges = true) }
     }
@@ -569,6 +581,10 @@ class HostEditorViewModel @Inject constructor(
                     ?: existingHost?.tmuxSessionName
                     ?: TmuxCommands.DEFAULT_SESSION_NAME,
                 tmuxBackgroundWindows = state.tmuxBackgroundWindows,
+                // Like the session name, a prefix that is not in use is only kept when it is valid.
+                tmuxPrefix = state.tmuxPrefix.trim().takeIf { state.isTmuxPrefixValid }
+                    ?: existingHost?.tmuxPrefix
+                    ?: "",
             )
 
             val savedHost = withContext(dispatchers.io) {

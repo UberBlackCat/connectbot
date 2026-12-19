@@ -40,6 +40,7 @@ import org.connectbot.tmux.TmuxCommands
 import org.connectbot.tmux.TmuxControlClient
 import org.connectbot.tmux.TmuxControlClosedException
 import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxPrefixKey
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -171,6 +172,7 @@ class TmuxControlSsh : SSH {
             bridge?.outputLine(string(R.string.terminal_tmux_attached, name))
             sessionOpen = true
             hostBridge?.setTmuxSession(session)
+            usePrefix(tmux, session, currentHost.tmuxPrefix, scope)
             session.start()
             bridge?.onConnected()
             return null
@@ -229,6 +231,29 @@ class TmuxControlSsh : SSH {
             action()
         } catch (e: Exception) {
             Timber.w(e, "Failed to release %s", name)
+        }
+    }
+
+    /**
+     * Has [session] emulate the host's own prefix [override], or else the prefix tmux has
+     * set (`show-options -gv prefix`), asked for before the session sends its first command.
+     */
+    private suspend fun usePrefix(tmux: TmuxControlClient, session: TmuxControlSession, override: String, scope: CoroutineScope) {
+        // An override the editor would not save, such as one from an imported file, is no
+        // override: the prefix set in tmux applies.
+        val overridden = TmuxPrefixKey.parse(override)
+        if (overridden != null) {
+            session.prefix.use(overridden)
+            return
+        }
+        val reply = tmux.send(listOf(TmuxCommands.showOption("prefix"))).single()
+        scope.launch {
+            try {
+                val result = reply.await().result
+                if (result.success) session.prefix.use(TmuxPrefixKey.parse(result.text.trim()))
+            } catch (e: TmuxControlClosedException) {
+                Timber.d(e, "tmux ended before reporting its prefix")
+            }
         }
     }
 

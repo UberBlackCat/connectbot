@@ -82,6 +82,15 @@ abstract class AbsTransport {
     /** Write UTF-8 emulator input, applying any transport-specific encoding or input discipline. */
     open suspend fun writeKeyboardInput(buffer: ByteArray) = write(buffer)
 
+    /**
+     * Write input the user typed on a keyboard or the key bar, never pasted or scripted
+     * input. [keyboard] tells whether the emulator encoded it, as for [writeKeyboardInput];
+     * otherwise it is written as is. [ctrlKey] when [buffer] is the control byte of a key
+     * typed with Ctrl, which the app wrote itself. Transports that act on typed keys
+     * themselves override it.
+     */
+    open suspend fun writeTypedInput(buffer: ByteArray, keyboard: Boolean, ctrlKey: Boolean = false) = if (keyboard) writeKeyboardInput(buffer) else write(buffer)
+
     /** Handle unsuccessful connection setup. */
     open fun onConnectionFailure(error: Exception) = Unit
 

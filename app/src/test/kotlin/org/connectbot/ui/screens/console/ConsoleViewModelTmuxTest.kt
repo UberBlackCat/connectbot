@@ -31,11 +31,14 @@ import kotlinx.coroutines.test.setMain
 import org.connectbot.data.EntityIds
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
+import org.connectbot.service.DisconnectReason
 import org.connectbot.service.TerminalBridge
 import org.connectbot.service.TerminalManager
 import org.connectbot.shellintegration.ShellIntegrationState
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
+import org.connectbot.tmux.TmuxPrefix
+import org.connectbot.tmux.TmuxPrefixKey
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
@@ -69,6 +72,7 @@ class ConsoleViewModelTmuxTest {
     private val shown = MutableStateFlow<TmuxWindowId?>(null)
     private val activity = MutableStateFlow<Map<TmuxWindowId, TmuxWindowActivity>>(emptyMap())
     private val shownRequests = mutableListOf<TmuxWindowId?>()
+    private val prefix = TmuxPrefix()
 
     @Before
     fun setUp() {
@@ -82,11 +86,13 @@ class ConsoleViewModelTmuxTest {
         `when`(session.windows).thenReturn(windows)
         `when`(session.shownWindow).thenReturn(shown)
         `when`(session.activity).thenReturn(activity)
-        // Like the engine: the shown window is whatever the app asked for last.
+        `when`(session.prefix).thenReturn(prefix)
+        // Like the engine: the shown window is whatever the app asked for last. Bounded, so
+        // that two consoles undoing each other's window end the test instead of looping.
         doAnswer { invocation ->
             val window = invocation.arguments[0] as TmuxWindowId?
             shownRequests += window
-            shown.value = window
+            if (shownRequests.size < MAX_SHOW_REQUESTS) shown.value = window
             null
         }.`when`(session).showWindow(org.mockito.ArgumentMatchers.any())
     }
@@ -531,6 +537,139 @@ class ConsoleViewModelTmuxTest {
         assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT), viewModel.uiState.value.tmux?.tabMarks)
     }
 
+    @Test
+    fun keysAfterThePrefixMoveBetweenTabsLikeTmuxWithoutWrapping() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w1, w3) = listOf(window(0), window(1), window(3))
+        windows.value = listOf(w0, w1, w3)
+        prefix.use(TmuxPrefixKey.parse("C-j"))
+        val viewModel = viewModel(host)
+        fun selected() = viewModel.uiState.value.tmux?.selectedWindow
+
+        typeAfterPrefix("n")
+        assertEquals(TmuxWindowId(1), selected())
+        typeAfterPrefix("n")
+        assertEquals(TmuxWindowId(3), selected())
+        // Like a swipe: the last tab stays.
+        typeAfterPrefix("n")
+        assertEquals(TmuxWindowId(3), selected())
+        typeAfterPrefix("p")
+        typeAfterPrefix("p")
+        assertEquals(TmuxWindowId(0), selected())
+        typeAfterPrefix("p")
+        assertEquals(TmuxWindowId(0), selected())
+        assertEquals(TmuxWindowId(0), shown.value)
+
+        // A number is the tmux index; an index without a window changes nothing.
+        typeAfterPrefix("3")
+        assertEquals(TmuxWindowId(3), selected())
+        assertSame(w3.bridge, viewModel.uiState.value.terminalBridge)
+        typeAfterPrefix("2")
+        assertEquals(TmuxWindowId(3), selected())
+        // Tab: the tab shown before, back and forth.
+        typeAfterPrefix("\t")
+        assertEquals(TmuxWindowId(0), selected())
+        typeAfterPrefix("\t")
+        assertEquals(TmuxWindowId(3), selected())
+        // Local only: tmux is never asked to change its current window.
+        verify(session, never()).newWindow()
+    }
+
+    @Test
+    fun prefixOpensAWindowAndDetachesLikeTheConsole() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w5) = listOf(window(0), window(5))
+        windows.value = listOf(w0)
+        `when`(session.newWindow()).thenAnswer {
+            windows.value = listOf(w0, w5)
+            TmuxWindowId(5)
+        }
+        prefix.use(TmuxPrefixKey.parse("C-j"))
+        val viewModel = viewModel(host)
+
+        typeAfterPrefix("c")
+        assertSame(w5.bridge, viewModel.uiState.value.terminalBridge)
+        verify(host, never()).dispatchDisconnect(DisconnectReason.USER_REQUESTED)
+
+        typeAfterPrefix("d")
+        verify(host).dispatchDisconnect(DisconnectReason.USER_REQUESTED)
+    }
+
+    @Test
+    fun chipShowsWhileThePrefixWaitsForItsKey() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        prefix.use(TmuxPrefixKey.parse("C-j"))
+        val viewModel = viewModel(host)
+        assertFalse(viewModel.uiState.value.tmux!!.prefixPending)
+
+        prefix.onTyped(byteArrayOf(0x0a), ctrlKey = true)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.tmux!!.prefixPending)
+        prefix.onTyped(byteArrayOf(0x1b))
+        advanceUntilIdle()
+        assertFalse(viewModel.uiState.value.tmux!!.prefixPending)
+    }
+
+    @Test
+    fun twoConsolesOnOneHostNeverUndoEachOthersTab() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        prefix.use(TmuxPrefixKey.parse("C-j"))
+        val outgoing = viewModel(host)
+        assertEquals(listOf<TmuxWindowId?>(TmuxWindowId(0)), shownRequests)
+
+        // A second console of the same host comes on screen while the first still shows.
+        val incoming = ConsoleViewModel(savedStateHandle, dispatchers)
+        incoming.setConsoleVisible(true)
+        incoming.setTerminalManager(terminalManager)
+        advanceUntilIdle()
+        incoming.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+        activity.value = mapOf(TmuxWindowId(0) to TmuxWindowActivity.OUTPUT)
+        advanceUntilIdle()
+        assertEquals(listOf<TmuxWindowId?>(TmuxWindowId(0), TmuxWindowId(1)), shownRequests)
+        assertEquals(TmuxWindowId(0), outgoing.uiState.value.tmux?.selectedWindow)
+
+        // Only the console with the display acts on the prefix.
+        typeAfterPrefix("p")
+        assertEquals(TmuxWindowId(0), incoming.uiState.value.tmux?.selectedWindow)
+        assertEquals(TmuxWindowId(0), outgoing.uiState.value.tmux?.selectedWindow)
+        assertEquals(TmuxWindowId(0), shown.value)
+
+        // The outgoing console leaving the screen does not take the size from the incoming one.
+        shownRequests.clear()
+        outgoing.setConsoleVisible(false)
+        advanceUntilIdle()
+        assertEquals(emptyList<TmuxWindowId?>(), shownRequests)
+        assertEquals(TmuxWindowId(0), shown.value)
+    }
+
+    @Test
+    fun aFailureIsReportedOnce() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        `when`(session.newWindow()).thenAnswer { throw IOException("tmux: no space for new window") }
+        val viewModel = viewModel(host)
+        viewModel.newTmuxWindow()
+        advanceUntilIdle()
+        val failure = viewModel.uiState.value.tmux?.failure!!
+
+        viewModel.tmuxFailureShown(failure)
+        assertNull(viewModel.uiState.value.tmux?.failure)
+        // Later updates of the tabs do not bring it back.
+        windows.value = listOf(window(0), window(1))
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.tmux?.failure)
+    }
+
+    /** Types the prefix and then [key], as a user does in the shown window. */
+    private fun TestScope.typeAfterPrefix(key: String) {
+        prefix.onTyped(byteArrayOf(0x0a), ctrlKey = true)
+        prefix.onTyped(key.encodeToByteArray())
+        advanceUntilIdle()
+    }
+
     /** A second engine whose shown window is whatever the app asked for last. */
     private class FakeSession {
         val session: TmuxControlSession = mock(TmuxControlSession::class.java)
@@ -542,6 +681,7 @@ class ConsoleViewModelTmuxTest {
             `when`(session.windows).thenReturn(windows)
             `when`(session.shownWindow).thenReturn(shown)
             `when`(session.activity).thenReturn(MutableStateFlow(emptyMap()))
+            `when`(session.prefix).thenReturn(TmuxPrefix())
             doAnswer { invocation ->
                 val window = invocation.arguments[0] as TmuxWindowId?
                 shownRequests += window
@@ -549,6 +689,10 @@ class ConsoleViewModelTmuxTest {
                 null
             }.`when`(session).showWindow(org.mockito.ArgumentMatchers.any())
         }
+    }
+
+    private companion object {
+        const val MAX_SHOW_REQUESTS = 20
     }
 
     private fun TestScope.viewModel(vararg hosts: TerminalBridge): ConsoleViewModel {

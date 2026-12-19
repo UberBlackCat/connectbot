@@ -101,6 +101,9 @@ class TmuxControlSession internal constructor(
      */
     val activity: StateFlow<Map<TmuxWindowId, TmuxWindowActivity>> = _activity.asStateFlow()
 
+    /** The tmux prefix, emulated for the keys typed into the session's windows. */
+    val prefix = TmuxPrefix()
+
     private sealed interface Event {
         class Notification(val notification: TmuxNotification, val sequence: Long) : Event
 
@@ -169,6 +172,16 @@ class TmuxControlSession internal constructor(
      * tmux 3.6 keeps the output of a pane that is off and sends all of it once it is on.
      */
     private val hiddenPanes = HashSet<TmuxPaneId>()
+
+    /** Pause commands built for [fireAndForget], by command, until they are sent. */
+    private val pauseCommands = HashMap<String, TmuxPaneId>()
+
+    /**
+     * The reply to the last pause this client sent for each pane. tmux echoes a pause as
+     * `%pause`; an echo sent before that reply is this client's own pause, not one of
+     * tmux's, and must not continue and capture the pane a second time.
+     */
+    private val ownPauses = HashMap<TmuxPaneId, Deferred<TmuxReply>>()
 
     /** Structural notifications up to this sequence are reflected in the last window list. */
     private var structureFloor = 0L
@@ -246,6 +259,15 @@ class TmuxControlSession internal constructor(
         events.trySend(Event.Bell(window))
     }
 
+    /**
+     * Sends the keys the user typed into [window], after the [prefix] took what it handles;
+     * [ctrlKey] as for [TmuxPrefix.onTyped].
+     */
+    internal suspend fun typeKeys(window: TmuxWindowId, bytes: ByteArray, ctrlKey: Boolean = false) {
+        val keys = prefix.onTyped(bytes, ctrlKey)
+        if (keys.isNotEmpty()) sendKeys(window, keys)
+    }
+
     internal suspend fun sendKeys(window: TmuxWindowId, bytes: ByteArray) {
         val pane = entries[window]?.activePane ?: throw IOException("tmux window $window is closed")
         logFailures(client.send(TmuxCommands.sendKeys(pane, bytes)))
@@ -319,7 +341,7 @@ class TmuxControlSession internal constructor(
             is TmuxNotification.Pause -> {
                 val pane = notification.pane
                 // A pause this client asked for itself is undone where it was asked for.
-                if (pane in hiddenPanes || entries.values.any { it.backlogPane == pane }) return
+                if (isOwnPause(pane, sequence) || pane in hiddenPanes || entries.values.any { it.backlogPane == pane }) return
                 // tmux dropped output of the pane, so its screen is taken again once it continues.
                 fireAndForget(listOf(TmuxCommands.paneOutput(pane, TmuxCommands.PaneOutput.CONTINUE)))
                 entries.values.firstOrNull { it.activePane == pane }?.let { capture(listOf(it)) }
@@ -401,7 +423,7 @@ class TmuxControlSession internal constructor(
     private suspend fun pauseForBacklog(entry: Entry) {
         val pane = entry.activePane
         entry.backlogPane = pane
-        fireAndForget(listOf(TmuxCommands.paneOutput(pane, TmuxCommands.PaneOutput.PAUSE)))
+        fireAndForget(listOf(pause(pane)))
         entry.transport.dropQueued()
     }
 
@@ -413,6 +435,21 @@ class TmuxControlSession internal constructor(
         fireAndForget(listOf(TmuxCommands.paneOutput(pane, TmuxCommands.PaneOutput.CONTINUE)))
         capture(listOf(entry))
     }
+
+    /** Whether `%pause` [pane] with [sequence] echoes a pause this client sent, sent before that pause's reply. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun isOwnPause(pane: TmuxPaneId, sequence: Long): Boolean {
+        val reply = ownPauses[pane] ?: return false
+        if (!reply.isCompleted) return true
+        // A pause tmux failed to run sends no echo.
+        val before = runCatching { reply.getCompleted().notificationsBefore }.getOrNull()
+        if (before != null && sequence <= before) return true
+        ownPauses.remove(pane)
+        return false
+    }
+
+    /** A command that pauses [pane]; once sent, its reply is remembered in [ownPauses]. */
+    private fun pause(pane: TmuxPaneId): String = TmuxCommands.paneOutput(pane, TmuxCommands.PaneOutput.PAUSE).also { pauseCommands[it] = pane }
 
     /** Whether tmux sends output for the panes of [entry]. */
     private fun receivesOutput(entry: Entry) = backgroundWindows == TmuxBackgroundWindows.LIVE || entry.id == shown
@@ -427,8 +464,9 @@ class TmuxControlSession internal constructor(
         val known = entries.values.flatMapTo(HashSet()) { it.panes }
         // Panes that are gone need no command.
         hiddenPanes.retainAll(known)
+        ownPauses.keys.retainAll(known)
         val commands = mutableListOf<String>()
-        wanted.filterNot(hiddenPanes::contains).sortedBy { it.value }.forEach { commands += TmuxCommands.paneOutput(it, TmuxCommands.PaneOutput.PAUSE) }
+        wanted.filterNot(hiddenPanes::contains).sortedBy { it.value }.forEach { commands += pause(it) }
         hiddenPanes.filterNot(wanted::contains).sortedBy { it.value }.forEach { commands += TmuxCommands.paneOutput(it, TmuxCommands.PaneOutput.CONTINUE) }
         hiddenPanes.clear()
         hiddenPanes += wanted
@@ -516,6 +554,7 @@ class TmuxControlSession internal constructor(
         val entry = entries.remove(window) ?: return
         sizes.remove(window)
         hiddenPanes.removeAll(entry.panes)
+        ownPauses.keys.removeAll(entry.panes)
         _activity.value -= window
         if (shown == window) {
             shown = null
@@ -610,7 +649,9 @@ class TmuxControlSession internal constructor(
 
     private suspend fun fireAndForget(commands: List<String>) {
         if (commands.isEmpty()) return
-        logFailures(client.send(commands))
+        val replies = client.send(commands)
+        logFailures(replies)
+        commands.zip(replies).forEach { (command, reply) -> pauseCommands.remove(command)?.let { ownPauses[it] = reply } }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

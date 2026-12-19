@@ -508,6 +508,26 @@ class HostEditorScreenTest {
     }
 
     @Test
+    fun tmuxPrefixIsSetOnlyInControlModeAndChecked() {
+        navigateToHostEditorScreen(EntityIds.NONE)
+        val activity = composeTestRule.activity
+        composeTestRule.onNodeWithText("Nickname").performTextInput("test@example.com")
+        composeTestRule.onNodeWithTag("tmux_prefix_field").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("tmux_control_mode_preference").performScrollTo().performClick()
+        // Empty by default: the prefix set in tmux.
+        composeTestRule.onNodeWithTag("tmux_prefix_field").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_tmux_prefix_summary)).performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("tmux_prefix_field").performTextReplacement("C-[")
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_tmux_prefix_error)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_host_button").assertIsNotDisplayed()
+
+        composeTestRule.onNodeWithTag("tmux_prefix_field").performTextReplacement("C-a")
+        composeTestRule.onNodeWithTag("add_host_button").assertIsDisplayed()
+    }
+
+    @Test
     fun tmuxControlModeNeedsAShellSessionAndSsh() {
         navigateToHostEditorScreen(EntityIds.NONE)
         val activity = composeTestRule.activity
@@ -524,7 +544,7 @@ class HostEditorScreenTest {
     @Test
     fun tmuxSettingsOfAnExistingHostAreShown() {
         val host = runBlocking {
-            repository.saveHost(Host(id = UUID(0, 43), nickname = "tmux host", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxBackgroundWindows = TmuxBackgroundWindows.SHOWN_ONLY))
+            repository.saveHost(Host(id = UUID(0, 43), nickname = "tmux host", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxBackgroundWindows = TmuxBackgroundWindows.SHOWN_ONLY, tmuxPrefix = "C-b"))
         }
         navigateToHostEditorScreen(host.id)
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
@@ -533,5 +553,6 @@ class HostEditorScreenTest {
         composeTestRule.onNodeWithTag("tmux_session_field").performScrollTo().assert(hasText("work"))
         composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.hostpref_tmux_background_windows_shown_only))
             .performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tmux_prefix_field").performScrollTo().assert(hasText("C-b"))
     }
 }

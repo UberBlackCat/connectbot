@@ -76,6 +76,11 @@ class TmuxWindowTransport internal constructor(
         session.sendKeys(window, buffer)
     }
 
+    // Typed keys go through the session's tmux prefix first.
+    override suspend fun writeTypedInput(buffer: ByteArray, keyboard: Boolean, ctrlKey: Boolean) {
+        session.typeKeys(window, buffer, ctrlKey)
+    }
+
     override suspend fun flush() = Unit
 
     override suspend fun close() {

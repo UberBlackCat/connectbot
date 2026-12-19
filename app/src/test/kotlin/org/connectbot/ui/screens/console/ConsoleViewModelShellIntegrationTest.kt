@@ -37,6 +37,7 @@ import org.connectbot.shellintegration.ShellIntegrationState
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
+import org.connectbot.tmux.TmuxPrefix
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowId
 import org.junit.After
@@ -83,6 +84,7 @@ class ConsoleViewModelShellIntegrationTest {
         `when`(session.windows).thenReturn(windows)
         `when`(session.shownWindow).thenReturn(shown)
         `when`(session.activity).thenReturn(MutableStateFlow(emptyMap()))
+        `when`(session.prefix).thenReturn(TmuxPrefix())
         doAnswer {
             shown.value = it.arguments[0] as TmuxWindowId?
             null
@@ -361,6 +363,44 @@ class ConsoleViewModelShellIntegrationTest {
         advanceUntilIdle()
 
         assertSame(host, viewModel.uiState.value.terminalBridge)
+        assertNull(requests.value)
+    }
+
+    @Test
+    fun notificationAfterAReconnectShowsItsTabWithoutTheOneShownBefore() = runTest {
+        val attached = MutableStateFlow<TmuxControlSession?>(session)
+        val host = bridge(UUID(0, 1), tmuxSession = attached, tmuxControlMode = true)
+        windows.value = listOf(window(0), window(1), window(2))
+        val viewModel = viewModel(host)
+        viewModel.selectTmuxWindow(TmuxWindowId(2))
+        advanceUntilIdle()
+
+        // The connection dropped; the notification of window 1 reconnects it.
+        `when`(host.isDisconnected).thenReturn(true)
+        attached.value = null
+        advanceUntilIdle()
+        requests.value = TerminalManager.TmuxWindowRequest(host, TmuxWindowId(1))
+        advanceUntilIdle()
+        `when`(host.isDisconnected).thenReturn(false)
+        val again = mock(TmuxControlSession::class.java)
+        val againShown = MutableStateFlow<TmuxWindowId?>(null)
+        val shownRequests = mutableListOf<TmuxWindowId?>()
+        val againWindows = MutableStateFlow(listOf(window(0), window(1), window(2)))
+        `when`(again.windows).thenReturn(againWindows)
+        `when`(again.shownWindow).thenReturn(againShown)
+        `when`(again.activity).thenReturn(MutableStateFlow(emptyMap()))
+        `when`(again.prefix).thenReturn(TmuxPrefix())
+        doAnswer {
+            shownRequests += it.arguments[0] as TmuxWindowId?
+            againShown.value = it.arguments[0] as TmuxWindowId?
+            null
+        }.`when`(again).showWindow(any())
+        attached.value = again
+        advanceUntilIdle()
+
+        // Window 1 straight away: the tab shown before the drop, window 2, never comes up.
+        assertEquals(listOf<TmuxWindowId?>(TmuxWindowId(1)), shownRequests)
+        assertEquals(TmuxWindowId(1), viewModel.uiState.value.tmux?.selectedWindow)
         assertNull(requests.value)
     }
 
