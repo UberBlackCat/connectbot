@@ -1,0 +1,65 @@
+P1000p%begin 1797683607 278 0
+%end 1797683607 278 0
+%window-add @0
+%sessions-changed
+%session-changed $0 main
+%window-renamed @0 tmux
+%output %0 \033Ptmux;\033\033]4;4;rgb:50/80/ff\033\033\134\033\134
+%output %0 \033[1m\033[7m%\033[27m\033[1m\033[0m                                                                               \015 \015\015\033[0m\033[27m\033[24m\033[Jtest@0c78fcb7bbfa:~% \033[K
+%output %0 \033[?1h\033=\033[?2004h
+%window-renamed @0 zsh
+%begin 1797683608 286 1
+%end 1797683608 286 1
+%layout-change @0 a1dd,60x20,0,0,0 a1dd,60x20,0,0,0 *
+%output %0 \015\015\033[0m\033[27m\033[24m\033[Jtest@0c78fcb7bbfa:~% 
+%begin 1797683609 289 1
+@0 a1dd,60x20,0,0,0 zsh
+%end 1797683609 289 1
+%begin 1797683609 290 1
+%0 @0 60x20 21,0 0
+%end 1797683609 290 1
+%begin 1797683609 291 1
+C-j
+%end 1797683609 291 1
+%begin 1797683610 292 1
+3.6
+%end 1797683610 292 1
+%begin 1797683610 293 1
+%end 1797683610 293 1
+%output %0 e\010echo 
+%output %0 hello
+%begin 1797683611 294 1
+%end 1797683611 294 1
+%output %0 \033[?1l\033>
+%output %0 \033[?2004l\015\015\012
+%output %0 hello\015\012
+%output %0 \033[1m\033[7m%\033[27m\033[1m\033[0m                                                           \015 \015
+%output %0 \015\033[0m\033[27m\033[24m\033[Jtest@0c78fcb7bbfa:~% \033[K
+%output %0 \033[?1h\033=
+%output %0 \033[?2004h
+%begin 1797683612 295 1
+                                                                                
+test@0c78fcb7bbfa:~% 
+test@0c78fcb7bbfa:~% echo hello
+hello
+test@0c78fcb7bbfa:~% 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+%end 1797683612 295 1
+%exit
+\

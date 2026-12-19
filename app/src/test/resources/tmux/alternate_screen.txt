@@ -1,0 +1,67 @@
+P1000p%begin 1797683641 278 0
+%end 1797683641 278 0
+%window-add @0
+%sessions-changed
+%session-changed $0 main
+%window-renamed @0 tmux
+%output %0 \033Ptmux;\033\033]4;4;rgb:50/80/ff\033\033\134\033\134
+%output %0 \033[1m\033[7m%\033[27m\033[1m\033[0m                                                                               \015 \015
+%output %0 \015\033[0m\033[27m\033[24m\033[Jtest@0c78fcb7bbfa:~% \033[K\033[?1h\033=\033[?2004h
+%window-renamed @0 zsh
+%begin 1797683642 286 1
+%end 1797683642 286 1
+%layout-change @0 a1dd,60x20,0,0,0 a1dd,60x20,0,0,0 *
+%output %0 \015\015\033[0m\033[27m\033[24m\033[Jtest@0c78fcb7bbfa:~% 
+%begin 1797683643 289 1
+%end 1797683643 289 1
+%output %0 p\010printf
+%output %0  '\007
+%output %0 1049h\0075Halt
+%output %0  scr
+%output %0 e
+%output %0 e
+%output %0 n
+%output %0 '
+%begin 1797683643 292 1
+%end 1797683643 292 1
+%output %0 \033[?1l\033>
+%output %0 \033[?2004l\015
+%output %0 \015\012
+%output %0 1049h5Halt screen
+%output %0 \033[1m\033[7m%\033[27m\033[1m\033[0m                                                           \015 \015
+%output %0 \015\033[0m\033[27m\033[24m\033[Jtest@0c78fcb7bbfa:~% \033[K
+%output %0 \033[?1h\033=
+%output %0 \033[?2004h
+%begin 1797683644 293 1
+alternate_on=0	cursor_x=21	cursor_y=2	bracket_paste_flag=	pane_key_mode=VT10x
+%end 1797683644 293 1
+%begin 1797683645 294 1
+test@0c78fcb7bbfa:~% printf '1049h5Halt screen'
+1049h5Halt screen[1;7m%[0m                                          
+test@0c78fcb7bbfa:~% 
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+%end 1797683645 294 1
+%begin 1797683645 295 1
+no alternate screen
+%error 1797683645 295 1
+%begin 1797683646 296 1
+
+%end 1797683646 296 1
+%exit
+\
