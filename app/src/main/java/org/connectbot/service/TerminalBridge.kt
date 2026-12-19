@@ -167,9 +167,10 @@ class TerminalBridge {
 
         /**
          * [typed]: the user typed it on a keyboard or the key bar; [ctrlKey]: it is the control
-         * byte of a key typed with Ctrl. See [AbsTransport.writeTypedInput].
+         * byte of a key typed with Ctrl. See [AbsTransport.writeTypedInput]. [paste]: the user
+         * pasted it, see [AbsTransport.writePaste].
          */
-        data class WriteData(val data: ByteArray, override val completion: CompletableDeferred<Unit>? = null, val keyboard: Boolean = false, val transfer: Boolean = false, val abort: Boolean = false, val typed: Boolean = false, val ctrlKey: Boolean = false) : TransportOperation()
+        data class WriteData(val data: ByteArray, override val completion: CompletableDeferred<Unit>? = null, val keyboard: Boolean = false, val transfer: Boolean = false, val abort: Boolean = false, val typed: Boolean = false, val ctrlKey: Boolean = false, val paste: Boolean = false) : TransportOperation()
         data class Barrier(override val completion: CompletableDeferred<Unit>) : TransportOperation()
         data class SetDimensions(val columns: Int, val rows: Int, val width: Int, val height: Int) : TransportOperation()
         class Flush : TransportOperation()
@@ -677,6 +678,8 @@ class TerminalBridge {
                                 t.writeTransferAbort(operation.data)
                             } else if (operation.transfer) {
                                 t.writeTransfer(operation.data)
+                            } else if (operation.paste) {
+                                t.writePaste(operation.data)
                             } else if (operation.typed) {
                                 t.writeTypedInput(operation.data, operation.keyboard, operation.ctrlKey)
                             } else if (operation.keyboard) {
@@ -1013,6 +1016,26 @@ class TerminalBridge {
         enqueueTransportOperation(
             TransportOperation.WriteData(string.toByteArray(charset(encoding))),
         )
+    }
+
+    /**
+     * Sends text the user pasted from the clipboard, bracketed when the remote program asked
+     * for bracketed paste, so that a shell takes several lines as one edit. A transport that
+     * [AbsTransport.pastesItself] gets the text, serialized with other writes; else the
+     * terminal emulator sends it, in the same queue as typed keys, with `ESC [200~` and
+     * `ESC [201~` around it exactly when the program enabled mode 2004. An end marker inside
+     * the text is removed either way, so the text cannot end the bracket early.
+     */
+    fun pasteString(string: String) {
+        // Until none is left: removing one can join the text around it into another.
+        var text = string
+        while (BRACKETED_PASTE_END in text) text = text.replace(BRACKETED_PASTE_END, "")
+        if (text.isEmpty()) return
+        if (transport?.pastesItself() == true) {
+            enqueueTransportOperation(TransportOperation.WriteData(text.toByteArray(charset(encoding)), paste = true))
+        } else {
+            terminalEmulator.pasteText(text)
+        }
     }
 
     fun writeToTransport(data: ByteArray) {
@@ -1712,6 +1735,9 @@ class TerminalBridge {
 
         private const val DEFAULT_FONT_SIZE_SP = 10
         private const val FONT_SIZE_STEP = 2
+
+        /** Ends a bracketed paste; never sent from inside the pasted text. */
+        private const val BRACKETED_PASTE_END = "\u001b[201~"
     }
 }
 

@@ -24,10 +24,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.connectbot.data.entity.Host
@@ -38,6 +40,7 @@ import org.connectbot.service.DisconnectReason
 import org.connectbot.service.TerminalBridge
 import org.connectbot.service.TerminalKeyListener
 import org.connectbot.service.TerminalManager
+import org.connectbot.shellintegration.ShellCommand
 import org.connectbot.sshlib.SshSession
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
@@ -81,8 +84,12 @@ class TmuxControlSessionTest {
 
     /** Every write to tmux, each a list of the command lines in it. */
     private val writes = mutableListOf<List<String>>()
+
+    /** How long the write with this number takes; tmux's connection is not always ready at once. */
+    private var writeDelay: (Int) -> Long = { 0L }
     private val client = TmuxControlClient { bytes ->
         val lines = bytes.decodeToString().removeSuffix("\n").split('\n')
+        writeDelay(writes.size).takeIf { it > 0 }?.let { delay(it) }
         writes += lines
         sent += lines
     }
@@ -1057,6 +1064,127 @@ class TmuxControlSessionTest {
         assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
         // Never `off`: tmux 3.6 keeps an off pane's output and crashes turning a busy pane off.
         assertTrue(writes.flatten().none { it.endsWith(":off'") || it.endsWith(":on'") })
+    }
+
+    @Test
+    fun pasteIsLeftToTmuxSoThatItIsBracketedWhenThePaneAskedForIt() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        val bridge = window(0).bridge
+        sent.clear()
+
+        bridge.pasteString("echo a\necho b")
+        runCurrent()
+
+        // One write: set the text, then let tmux paste it with brackets if the pane enabled them.
+        assertEquals(3, sent.size)
+        assertEquals(sent, writes.last())
+        val buffer = Regex("set-buffer -b '(connectbot-paste-[0-9a-f]{8})' -- \"echo a\\\\012echo b\"").matchEntire(sent[0])
+        assertTrue(sent[0], buffer != null)
+        assertEquals("paste-buffer -p -r -b '${buffer!!.groupValues[1]}' -t %0", sent[1])
+        // Deleted even when the paste fails, so the text does not stay on the server.
+        assertEquals("delete-buffer -b '${buffer.groupValues[1]}'", sent[2])
+        assertEquals("echo a\necho b", paneInput())
+        // Never typed keys: neither raw send-keys nor the prefix.
+        assertTrue(sent.none { it.startsWith("send-keys") })
+        assertFalse(session.prefix.pending.value)
+
+        // tmux 3.6 pastes the buffer as it is: an end marker in it would end the bracket early.
+        sent.clear()
+        bridge.pasteString("x\u001b[201~y")
+        runCurrent()
+        assertEquals("xy", paneInput())
+    }
+
+    @Test
+    fun aPasteEndsAPendingPrefix() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        val bridge = window(0).bridge
+        val keyboard = keyboardOf(bridge.terminalEmulator)
+        keyboard(CTRL_J)
+        runCurrent()
+        assertTrue(session.prefix.pending.value)
+        sent.clear()
+
+        bridge.pasteString("text")
+        runCurrent()
+        assertFalse(session.prefix.pending.value)
+        // The key typed after the paste is a key again, not a command after the prefix.
+        keyboard("c".encodeToByteArray())
+        runCurrent()
+        assertEquals("textc", paneInput())
+    }
+
+    @Test
+    fun marksWrappedForThePassthroughReachTheWindowsShellIntegrationUnwrapped() = runTest(io) {
+        attachTwoWindows()
+        val bridge = window(0).bridge
+
+        // As the snippet sends them inside tmux, and tmux forwards them in %output with ESC as \033.
+        fun wrapped(mark: String) = "\\033Ptmux;\\033\\033]$mark\\007\\033\\134"
+        feed("%output %0 " + wrapped("633;E;false") + wrapped("133;C"))
+        runCurrent()
+
+        assertEquals(ShellCommand("false", startedAt = 0L), bridge.shellIntegration.command.value?.copy(startedAt = 0L))
+        feed("%output %0 " + wrapped("133;D;1"))
+        runCurrent()
+        assertEquals(listOf("false"), bridge.shellIntegration.failedCommands.value.map { it.text })
+        // The terminal got the marks themselves, not the wrapper.
+        assertTrue("\u001b]133;C\u0007" in emulatorText(bridge))
+        assertFalse("Ptmux;" in emulatorText(bridge))
+    }
+
+    @Test
+    fun keysPastesAndTmuxWorkKeepTheirOrderWhileWritesTakeTime() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        val bridge = window(0).bridge
+        val keyboard = keyboardOf(bridge.terminalEmulator)
+        sent.clear()
+        // Writes finish in a different order than they start if anything sends them side by side.
+        writeDelay = { n -> (n * 7L) % 5 }
+        val expected = StringBuilder()
+
+        for (i in 0 until 200) {
+            val key = ('a' + i % 26).toString()
+            keyboard(key.encodeToByteArray())
+            expected.append(key)
+            if (i % 17 == 0) {
+                bridge.pasteString("<$i>")
+                expected.append("<$i>")
+            }
+            // Work of the session's own on the same connection: a resize of the shown window.
+            if (i % 23 == 0) session.onWindowResized(TmuxWindowId(0), 60 + i % 7, 20)
+        }
+        advanceUntilIdle()
+
+        assertEquals(expected.toString(), paneInput())
+    }
+
+    /** What reached the panes through send-keys and pastes, in the order tmux got it. */
+    private fun paneInput(): String {
+        val out = java.io.ByteArrayOutputStream()
+        for (command in sent) {
+            when {
+                command.startsWith("send-keys -H ") -> command.split(' ').drop(4).forEach { out.write(it.toInt(16)) }
+
+                command.startsWith("set-buffer ") -> {
+                    val body = command.substringAfter(" -- \"").removeSuffix("\"")
+                    var i = 0
+                    while (i < body.length) {
+                        if (body[i] == '\\') {
+                            out.write(body.substring(i + 1, i + 4).toInt(8))
+                            i += 4
+                        } else {
+                            out.write(body[i].code)
+                            i++
+                        }
+                    }
+                }
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     /** Runs the app's key dispatch to its end: its coroutines and the main looper it waits on. */

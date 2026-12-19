@@ -91,6 +91,16 @@ abstract class AbsTransport {
      */
     open suspend fun writeTypedInput(buffer: ByteArray, keyboard: Boolean, ctrlKey: Boolean = false) = if (keyboard) writeKeyboardInput(buffer) else write(buffer)
 
+    /**
+     * Whether pasted text goes to [writePaste], because this transport pastes it the way the
+     * remote program asked for. Otherwise the terminal emulator sends it as keyboard input,
+     * bracketed when the program enabled bracketed paste.
+     */
+    open fun pastesItself(): Boolean = false
+
+    /** Write text the user pasted from the clipboard; called only when [pastesItself]. */
+    open suspend fun writePaste(buffer: ByteArray) = write(buffer)
+
     /** Handle unsuccessful connection setup. */
     open fun onConnectionFailure(error: Exception) = Unit
 

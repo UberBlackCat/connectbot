@@ -69,6 +69,61 @@ class TmuxCommandsTest {
     }
 
     @Test
+    fun pasteLetsTmuxBracketItAndKeepsEveryByteButNul() {
+        val text = "echo a\necho \"\$HOME\" ~ #{x} 'q' \\ ;\r\tä€".encodeToByteArray() + byteArrayOf(0xff.toByte(), 0, 'z'.code.toByte())
+        val commands = TmuxCommands.paste(TmuxPaneId(3), "cb-1", text)
+
+        // tmux adds the brackets when the pane asked for them (-p) and keeps line feeds (-r).
+        assertEquals("paste-buffer -p -r -b 'cb-1' -t %3", commands[commands.size - 2])
+        // Deleted by a command of its own: `paste-buffer -d` keeps the buffer when the paste fails.
+        assertEquals("delete-buffer -b 'cb-1'", commands.last())
+        // tmux reads arguments as C strings: a NUL would cut off the rest of its part ("a\000b" sets "a").
+        assertEquals(text.filter { it != 0.toByte() }, decodeSetBuffer(commands.dropLast(2), "cb-1").toList())
+        assertTrue(commands.none { "\\000" in it })
+    }
+
+    @Test
+    fun longPastesAreSetInPartsThatTmuxAppends() {
+        val text = ByteArray(5000) { (it % 256).toByte() }
+        val commands = TmuxCommands.paste(TmuxPaneId(0), "cb-1", text)
+
+        assertTrue(commands.size > 4)
+        assertTrue(commands.all { it.length <= TmuxCommands.MAX_COMMAND_LENGTH })
+        assertTrue(commands.first().startsWith("set-buffer -b 'cb-1' -- \""))
+        assertTrue(commands.drop(1).dropLast(2).all { it.startsWith("set-buffer -a -b 'cb-1' -- \"") })
+        assertEquals(text.filter { it != 0.toByte() }, decodeSetBuffer(commands.dropLast(2), "cb-1").toList())
+        assertTrue(TmuxCommands.paste(TmuxPaneId(0), "cb-1", ByteArray(0)).isEmpty())
+        // Nothing is left of a paste of NULs only.
+        assertTrue(TmuxCommands.paste(TmuxPaneId(0), "cb-1", ByteArray(3)).isEmpty())
+    }
+
+    /**
+     * The bytes tmux puts into the buffer for these `set-buffer` commands. Only octal
+     * escapes and characters without a meaning inside double quotes may occur.
+     */
+    private fun decodeSetBuffer(commands: List<String>, buffer: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        commands.forEachIndexed { i, command ->
+            val prefix = if (i == 0) "set-buffer -b '$buffer' -- \"" else "set-buffer -a -b '$buffer' -- \""
+            assertTrue(command, command.startsWith(prefix) && command.endsWith("\""))
+            val body = command.substring(prefix.length, command.length - 1)
+            var j = 0
+            while (j < body.length) {
+                val c = body[j]
+                if (c == '\\') {
+                    out.write(body.substring(j + 1, j + 4).toInt(8))
+                    j += 4
+                } else {
+                    assertTrue("'$c' is special in tmux double quotes", (c.isLetterOrDigit() && c.code < 0x80) || c in " ,.-_/:=+@")
+                    out.write(c.code)
+                    j++
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
+    @Test
     fun sizesAndOutputControl() {
         assertEquals("refresh-client -C 60x20", TmuxCommands.clientSize(60, 20))
         assertEquals("refresh-client -C @4:100x30", TmuxCommands.windowSize(TmuxWindowId(4), 100, 30))

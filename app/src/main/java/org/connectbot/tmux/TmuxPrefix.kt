@@ -157,7 +157,7 @@ sealed interface TmuxPrefixCommand {
  * goes to [commands] for the console, the prefix typed twice sends the prefix itself,
  * Escape cancels, and any other key reaches the pane after the prefix, as tmux would
  * have sent it on for a key it has no binding for. A pending prefix waits for the next
- * key however long it takes.
+ * key however long it takes; a paste ends it, see [cancel].
  */
 class TmuxPrefix {
     @Volatile
@@ -181,6 +181,12 @@ class TmuxPrefix {
     fun use(prefix: TmuxPrefixKey?) {
         key = prefix
         if (prefix == null) _pending.value = false
+    }
+
+    /** Drops a pending prefix without sending it, as when the user pastes text instead of typing a key. */
+    @Synchronized
+    fun cancel() {
+        _pending.value = false
     }
 
     /**

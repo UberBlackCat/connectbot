@@ -1303,7 +1303,7 @@ fun ConsoleScreen(
                 ?.toString()
 
             if (!clip.isNullOrBlank()) {
-                bridge.injectString(clip)
+                bridge.pasteString(clip)
             }
         }
     }

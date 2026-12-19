@@ -81,6 +81,14 @@ class TmuxWindowTransport internal constructor(
         session.typeKeys(window, buffer, ctrlKey)
     }
 
+    // tmux pastes it, bracketed when the program in the pane asked for bracketed paste: the
+    // window's emulator cannot know, because a capture's soft reset clears the mode.
+    override fun pastesItself(): Boolean = true
+
+    override suspend fun writePaste(buffer: ByteArray) {
+        session.paste(window, buffer)
+    }
+
     override suspend fun flush() = Unit
 
     override suspend fun close() {

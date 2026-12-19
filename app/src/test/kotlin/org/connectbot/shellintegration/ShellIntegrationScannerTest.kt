@@ -145,11 +145,48 @@ class ShellIntegrationScannerTest {
 
     @Test
     fun cancelledOrInterruptedSequencesAreDropped() {
-        // CAN aborts the string; a new ESC ] restarts it.
+        // CAN aborts the string; ESC ] inside a string ends it too, but as libvterm reads it,
+        // that escape starts no new string: "133;C" is then plain text.
         assertEquals(
-            listOf(CommandStarted),
+            emptyList<ShellIntegrationEvent>(),
             events("\u001b]133;A\u0018\u001b]133;B\u001b]133;C\u0007"),
         )
+        assertEquals(listOf(CommandStarted), events("\u001b]133;A\u0018\u001b]133;C\u0007"))
+        assertEquals(emptyList<ShellIntegrationEvent>(), events("\u001b]7;file:///x\u001b\u001b]133;C\u0007"))
+    }
+
+    @Test
+    fun marksInsideATmuxPassthroughAreNotCountedOutsideTmux() {
+        // The bytes of TerminalCommandPairingTest: the same command once plainly, once with
+        // every mark wrapped as the snippet sends it inside tmux. A terminal that is not tmux
+        // takes the wrapper for a DCS and acts on none of the wrapped marks.
+        fun wrapped(mark: String) = "\u001bPtmux;\u001b\u001b]$mark\u0007\u001b\\"
+        val plain = "\u001b]133;A\u0007$ \u001b]133;B\u0007false\r\n\u001b]633;E;false\u0007\u001b]133;C\u0007plain\r\n\u001b]133;D;1\u0007"
+        val wrappedCommand = wrapped("133;A") + "$ " + wrapped("133;B") + "false\r\n" + wrapped("633;E;false") + wrapped("133;C") +
+            "wrapped\r\n" + wrapped("133;D;2")
+        val expected = listOf(PromptStarted, PromptEnded, CommandLine("false"), CommandStarted, CommandFinished(1))
+
+        val stream = (plain + wrappedCommand).encodeToByteArray()
+        assertEquals(expected, events(stream))
+        // Packet boundaries inside the wrapper change nothing.
+        for (split in 0..stream.size) {
+            assertEquals("split at $split", expected, events(stream.copyOfRange(0, split), stream.copyOfRange(split, stream.size)))
+        }
+        // A mark right after a wrapper counts again.
+        assertEquals(listOf(PromptEnded), events(wrapped("133;A") + "\u001b]133;B\u0007"))
+    }
+
+    @Test
+    fun stringsTheTerminalSkipsHideTheirMarks() {
+        // DCS with parameters, APC, PM and SOS; BEL ends them like ST.
+        assertEquals(emptyList<ShellIntegrationEvent>(), events("\u001bP1000p\u001b]133;A\u0007"))
+        assertEquals(listOf(CommandFinished(0)), events("\u001b_x\u001b]133;C\u0007\u001b]133;D;0\u0007"))
+        assertEquals(listOf(CommandStarted), events("\u001bX\u0007\u001b]133;C\u0007"))
+        assertEquals(listOf(CommandStarted), events("\u001b^pm\u001b\\\u001b]133;C\u0007"))
+        // Controls between ESC and ] and inside an OSC are executed and skipped, as libvterm does.
+        assertEquals(listOf(CommandStarted, CommandStarted), events("\u001b\r]133;C\u0007\u001b]133;\rC\u0007"))
+        // An escape with an intermediate byte, then a new ESC ], is a mark.
+        assertEquals(listOf(CommandStarted), events("\u001b(\u001b]133;C\u0007"))
     }
 
     @Test

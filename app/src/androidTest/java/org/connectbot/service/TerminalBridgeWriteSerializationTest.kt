@@ -647,4 +647,26 @@ class TerminalBridgeWriteSerializationTest {
             }
         }
     }
+
+    @Test
+    fun pasteIsBracketedExactlyWhenTheProgramEnabledBracketedPaste() {
+        withInputBridge { bridge ->
+            fun pasted(text: String, expected: String): String {
+                val transport = RecordingInputTransport()
+                bridge.transport = transport
+                bridge.pasteString(text)
+                runBlocking { withTimeout(5000) { while (transport.text().length < expected.length) delay(10) } }
+                return transport.text()
+            }
+
+            // Mode 2004 on, as zsh sets it at its prompt: one bracketed paste, no early end inside.
+            bridge.terminalEmulator.writeInput("\u001b[?2004h".encodeToByteArray())
+            val bracketed = "\u001b[200~echo a\necho b; rm x\u001b[201~"
+            assertEquals(bracketed, pasted("echo a\necho b\u001b[201~; rm x", bracketed))
+
+            // Mode off again: the text as it is.
+            bridge.terminalEmulator.writeInput("\u001b[?2004l".encodeToByteArray())
+            assertEquals("echo c\necho d", pasted("echo c\necho d", "echo c\necho d"))
+        }
+    }
 }

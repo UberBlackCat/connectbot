@@ -77,6 +77,46 @@ object TmuxCommands {
         }
     }
 
+    /**
+     * Pastes [bytes] into [pane] through the tmux paste buffer [buffer], which is deleted
+     * afterwards by a command of its own, so the text does not stay on the server when the
+     * paste fails (`paste-buffer -d` deletes only after a paste). tmux knows whether the program in the pane asked for bracketed paste and
+     * then wraps the text in `ESC [200~` and `ESC [201~`, so a shell takes several lines as
+     * one edit instead of running each; tmux 3.6 has no format to read that mode, so the
+     * client could not decide it itself. Line feeds are kept as they are, as `send-keys`
+     * would send them. NUL bytes are left out: tmux takes command arguments as C strings,
+     * so a NUL would cut off the rest of its part. The text is set in parts, each command
+     * well below [MAX_COMMAND_LENGTH]; send the commands together, in order.
+     */
+    fun paste(pane: TmuxPaneId, buffer: String, bytes: ByteArray): List<String> {
+        if (bytes.all { it == NUL }) return emptyList()
+        val name = quote(buffer)
+        val commands = mutableListOf<String>()
+        val text = StringBuilder()
+        fun flush() {
+            val append = if (commands.isEmpty()) "" else " -a"
+            commands += "set-buffer$append -b $name -- \"$text\""
+            text.setLength(0)
+        }
+        // Room for the longest prefix, the quotes and one escaped byte.
+        val limit = MAX_COMMAND_LENGTH - "set-buffer -a -b $name -- \"\"".length - 4
+        for (b in bytes) {
+            if (b == NUL) continue
+            if (text.length >= limit) flush()
+            val c = b.toInt() and 0xff
+            if (c < 0x80 && (c.toChar().isLetterOrDigit() || c.toChar() in PASTE_LITERALS)) {
+                text.append(c.toChar())
+            } else {
+                // Octal escapes keep every byte, including newlines, quotes, `$` and invalid UTF-8.
+                text.append('\\').append(OCTAL[c shr 6]).append(OCTAL[(c shr 3) and 7]).append(OCTAL[c and 7])
+            }
+        }
+        flush()
+        commands += "paste-buffer -p -r -b $name -t $pane"
+        commands += "delete-buffer -b $name"
+        return commands
+    }
+
     /** Sets the size of the whole client; only then does it take part in window sizing. */
     fun clientSize(columns: Int, rows: Int) = "refresh-client -C ${columns}x$rows"
 
@@ -178,4 +218,11 @@ object TmuxCommands {
     }
 
     private val HEX = "0123456789abcdef".toCharArray()
+
+    private val OCTAL = "01234567".toCharArray()
+
+    private const val NUL: Byte = 0
+
+    /** Bytes [paste] writes as they are inside double quotes; tmux gives none of them a meaning there. */
+    private const val PASTE_LITERALS = " ,.-_/:=+@"
 }

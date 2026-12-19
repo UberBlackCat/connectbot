@@ -34,6 +34,7 @@ import org.connectbot.service.TerminalBridge
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -103,6 +104,12 @@ class TmuxControlSession internal constructor(
 
     /** The tmux prefix, emulated for the keys typed into the session's windows. */
     val prefix = TmuxPrefix()
+
+    /**
+     * The paste buffer [paste] uses. Buffers belong to the tmux server, so the name is this
+     * client's own: another client pasting at the same moment keeps its text.
+     */
+    private val pasteBuffer = "connectbot-paste-" + UUID.randomUUID().toString().take(8)
 
     private sealed interface Event {
         class Notification(val notification: TmuxNotification, val sequence: Long) : Event
@@ -271,6 +278,18 @@ class TmuxControlSession internal constructor(
     internal suspend fun sendKeys(window: TmuxWindowId, bytes: ByteArray) {
         val pane = entries[window]?.activePane ?: throw IOException("tmux window $window is closed")
         logFailures(client.send(TmuxCommands.sendKeys(pane, bytes)))
+    }
+
+    /**
+     * Pastes [bytes] into [window] as tmux would paste them, bracketed when the program in
+     * the pane asked for it, and ends a pending [prefix]. The commands go out in one write,
+     * so pastes into other windows cannot come between them and share the buffer.
+     */
+    internal suspend fun paste(window: TmuxWindowId, bytes: ByteArray) {
+        val pane = entries[window]?.activePane ?: throw IOException("tmux window $window is closed")
+        // A prefix typed before the paste would otherwise take the next typed key after it.
+        prefix.cancel()
+        logFailures(client.send(TmuxCommands.paste(pane, pasteBuffer, bytes)))
     }
 
     /** Detaches this client from tmux and waits up to [timeoutMillis] for tmux to confirm. */
