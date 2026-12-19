@@ -752,7 +752,19 @@
 	<string name="console_tmux_tab_label_with_directory">%1$d: %2$s · %3$s</string>
 	<!-- Content description of the "+" button at the end of the console's tmux tab bar that opens a new tmux window. -->
 	<string name="console_tmux_new_window">New tmux window</string>
-	<!-- Menu item shown on a long press on a tab of the console's tmux tab bar; also the accessibility label of that long press. -->
+	<!-- Accessibility label of the long press on a tab of the console's tmux tab bar, which opens a menu to rename or close the window. -->
+	<string name="console_tmux_window_actions">Window actions</string>
+	<!-- Menu item shown on a long press on a tab of the console's tmux tab bar; opens a dialog to rename the tmux window. -->
+	<string name="console_tmux_rename_window">Rename window</string>
+	<!-- Title of the dialog that renames a tmux window; the text field below holds the window's current name. -->
+	<string name="console_tmux_rename_window_title">Rename tmux window</string>
+	<!-- Helper text below the name field of the tmux rename dialog: an empty name makes tmux name the window after the program running in it. -->
+	<string name="console_tmux_rename_window_hint">Leave empty to name the window after the running program.</string>
+	<!-- Confirm button of the dialog that renames a tmux window. -->
+	<string name="console_tmux_rename_window_confirm">Rename</string>
+	<!-- Snackbar when tmux did not rename the window the user asked to rename. -->
+	<string name="console_tmux_rename_window_failed">Could not rename window</string>
+	<!-- Menu item shown on a long press on a tab of the console's tmux tab bar; asks before the tmux window is closed. -->
 	<string name="console_tmux_close_window">Close window</string>
 	<!-- Confirmation before a tmux window is closed (killed) on the server; %1$s is the window name. -->
 	<string name="console_tmux_close_window_confirm">Close tmux window “%1$s”? Programs running in it are ended.</string>

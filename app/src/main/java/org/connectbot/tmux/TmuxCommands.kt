@@ -139,7 +139,15 @@ object TmuxCommands {
 
     fun killWindow(window: TmuxWindowId) = "kill-window -t $window"
 
-    fun renameWindow(window: TmuxWindowId, name: String) = "rename-window -t $window ${quote(literalFormat(name))}"
+    /** Quoting does not stop tmux from reading a name that starts with `-` as flags, so `--` ends them. */
+    fun renameWindow(window: TmuxWindowId, name: String) = "rename-window -t $window -- ${quote(literalFormat(name))}"
+
+    /**
+     * Drops the window's own `automatic-rename`, which [renameWindow] turned off, so the
+     * window follows the session's or the global setting again: by default, tmux then
+     * names it after the program running in it.
+     */
+    fun automaticRename(window: TmuxWindowId) = "set-window-option -u -t $window automatic-rename"
 
     fun selectWindow(window: TmuxWindowId) = "select-window -t $window"
 

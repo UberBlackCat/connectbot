@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
@@ -33,26 +35,37 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.connectbot.R
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowId
+import org.connectbot.ui.components.FocusableAlertDialog
 
 internal object TmuxTabBarTestTags {
     const val TAB_BAR = "tmux_tab_bar"
+    const val RENAME_FIELD = "tmux_rename_field"
 
     fun tab(window: TmuxWindowId) = "tmux_tab_$window"
 }
@@ -60,8 +73,8 @@ internal object TmuxTabBarTestTags {
 /**
  * One tab per window of the tmux session on the current host, in tmux index order,
  * and a button for a new window. A tab names the window's directory from
- * [directories] when its shell reported one. A long press on a tab offers to close
- * its window.
+ * [directories] when its shell reported one. A long press on a tab offers to rename
+ * or close its window.
  */
 @Composable
 internal fun TmuxTabBar(
@@ -70,6 +83,7 @@ internal fun TmuxTabBar(
     menuWindow: TmuxWindowId?,
     onSelectWindow: (TmuxWindowId) -> Unit,
     onMenuWindowChange: (TmuxWindowId?) -> Unit,
+    onRenameWindowRequest: (TmuxWindow) -> Unit,
     onCloseWindowRequest: (TmuxWindow) -> Unit,
     onNewWindow: () -> Unit,
     modifier: Modifier = Modifier,
@@ -106,6 +120,13 @@ internal fun TmuxTabBar(
                                 onDismissRequest = { onMenuWindowChange(null) },
                             ) {
                                 DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.console_tmux_rename_window)) },
+                                    onClick = {
+                                        onMenuWindowChange(null)
+                                        onRenameWindowRequest(window)
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text(stringResource(R.string.console_tmux_close_window)) },
                                     onClick = {
                                         onMenuWindowChange(null)
@@ -137,7 +158,7 @@ private fun TmuxTab(
             .heightIn(min = 40.dp)
             .combinedClickable(
                 role = Role.Tab,
-                onLongClickLabel = stringResource(R.string.console_tmux_close_window),
+                onLongClickLabel = stringResource(R.string.console_tmux_window_actions),
                 onLongClick = onLongClick,
                 onClick = onClick,
             )
@@ -157,6 +178,50 @@ private fun TmuxTab(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 160.dp),
+        )
+    }
+}
+
+/**
+ * Asks for a new name of [window], starting from its current one, all selected so that
+ * typing replaces it. [onConfirm] gets the text as entered; an empty name lets tmux
+ * name the window after its program again.
+ */
+@Composable
+internal fun TmuxRenameWindowDialog(
+    window: TmuxWindow,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var name by remember(window.id) {
+        val initial = tmuxWindowNameInput(window.name)
+        mutableStateOf(TextFieldValue(initial, selection = TextRange(0, initial.length)))
+    }
+    FocusableAlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.console_tmux_rename_window_title)) },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(name.text) }) {
+                Text(stringResource(R.string.console_tmux_rename_window_confirm))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.button_cancel))
+            }
+        },
+    ) { focusRequester ->
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it.copy(text = tmuxWindowNameInput(it.text)) },
+            singleLine = true,
+            supportingText = { Text(stringResource(R.string.console_tmux_rename_window_hint)) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onConfirm(name.text) }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester)
+                .testTag(TmuxTabBarTestTags.RENAME_FIELD),
         )
     }
 }

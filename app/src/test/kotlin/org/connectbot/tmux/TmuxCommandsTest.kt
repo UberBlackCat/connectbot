@@ -31,9 +31,29 @@ class TmuxCommandsTest {
 
     @Test
     fun windowNamesEscapeFormats() {
-        assertEquals("rename-window -t @3 'x ##{pane_id}'", TmuxCommands.renameWindow(TmuxWindowId(3), "x #{pane_id}"))
+        assertEquals("rename-window -t @3 -- 'x ##{pane_id}'", TmuxCommands.renameWindow(TmuxWindowId(3), "x #{pane_id}"))
         assertEquals("new-window -n 'a'\\''b'", TmuxCommands.newWindow("a'b"))
         assertEquals("new-window", TmuxCommands.newWindow())
+    }
+
+    @Test
+    fun renameQuotesHashesQuotesAndSpaces() {
+        assertEquals("rename-window -t @1 -- 'my build ##2'", TmuxCommands.renameWindow(TmuxWindowId(1), "my build #2"))
+        assertEquals("rename-window -t @1 -- 'it'\\''s'", TmuxCommands.renameWindow(TmuxWindowId(1), "it's"))
+        assertEquals("rename-window -t @1 -- '  '", TmuxCommands.renameWindow(TmuxWindowId(1), "  "))
+    }
+
+    @Test
+    fun renameEndsFlagsBeforeANameThatStartsWithADash() {
+        // tmux parses flags regardless of quoting: without `--`, "-dev" is read as -d -e -v.
+        assertEquals("rename-window -t @0 -- '-dev'", TmuxCommands.renameWindow(TmuxWindowId(0), "-dev"))
+        assertEquals("rename-window -t @0 -- '-t@0'", TmuxCommands.renameWindow(TmuxWindowId(0), "-t@0"))
+    }
+
+    @Test
+    fun automaticRenameNamesTheWindowAfterItsProgramAgain() {
+        // Unset rather than on: the window inherits the user's setting again.
+        assertEquals("set-window-option -u -t @4 automatic-rename", TmuxCommands.automaticRename(TmuxWindowId(4)))
     }
 
     @Test

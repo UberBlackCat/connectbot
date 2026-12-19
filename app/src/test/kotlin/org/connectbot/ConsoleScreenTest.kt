@@ -35,6 +35,9 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -45,10 +48,14 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -1168,6 +1175,53 @@ class ConsoleScreenTest {
         composeTestRule.onNodeWithText(activity.getString(R.string.button_close)).performClick()
         org.mockito.Mockito.verify(console.viewModel).closeTmuxWindow(TmuxWindowId(1))
         org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).closeTmuxWindow(TmuxWindowId(0))
+    }
+
+    @Test
+    fun renamingATmuxTabStartsFromItsNameAndRenamesThatWindow() {
+        val console = showTmuxConsole(selected = 0)
+        val activity = composeTestRule.activity
+        val renameWindow = activity.getString(R.string.console_tmux_rename_window)
+        val title = activity.getString(R.string.console_tmux_rename_window_title)
+
+        composeTestRule.onNodeWithText("1: vim").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(renameWindow).assertIsDisplayed()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_close_window)).assertIsDisplayed()
+        composeTestRule.onNodeWithText(renameWindow).performClick()
+
+        composeTestRule.onNodeWithText(title).assertIsDisplayed()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_window_hint)).assertIsDisplayed()
+        val field = composeTestRule.onNodeWithTag("tmux_rename_field")
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("vim")))
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.TextSelectionRange, TextRange(0, 3)))
+        // Typing replaces the selected name; the field keeps at most 64 characters.
+        field.performTextReplacement("build" + "x".repeat(70))
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("build" + "x".repeat(59))))
+        field.performTextReplacement("build")
+        field.performImeAction()
+
+        composeTestRule.onNodeWithText(title).assertDoesNotExist()
+        org.mockito.Mockito.verify(console.viewModel).renameTmuxWindow(TmuxWindowId(1), "build")
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).renameTmuxWindow(TmuxWindowId(0), "build")
+    }
+
+    @Test
+    fun cancellingTheTmuxRenameDialogRenamesNothing() {
+        val console = showTmuxConsole(selected = 0)
+        val activity = composeTestRule.activity
+
+        composeTestRule.onNodeWithText("0: shell").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_window)).performClick()
+        composeTestRule.onNodeWithTag("tmux_rename_field").performTextReplacement("")
+        composeTestRule.onNodeWithText(activity.getString(R.string.button_cancel)).performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_window_title)).assertDoesNotExist()
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).renameTmuxWindow(TmuxWindowId(0), "")
+
+        composeTestRule.onNodeWithText("0: shell").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_window)).performClick()
+        composeTestRule.onNodeWithTag("tmux_rename_field").performTextReplacement("")
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_window_confirm)).performClick()
+        org.mockito.Mockito.verify(console.viewModel).renameTmuxWindow(TmuxWindowId(0), "")
     }
 
     @Test

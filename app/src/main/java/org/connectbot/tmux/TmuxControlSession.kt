@@ -177,6 +177,15 @@ class TmuxControlSession internal constructor(
         client.commandOrThrow(TmuxCommands.killWindow(window))
     }
 
+    /**
+     * Names [window] [name] on the server, or with a null [name] lets tmux name it after
+     * the program running in it. Its entry in [windows] follows once tmux announced the
+     * new name. Call off the main thread.
+     */
+    suspend fun renameWindow(window: TmuxWindowId, name: String?) {
+        client.commandOrThrow(if (name == null) TmuxCommands.automaticRename(window) else TmuxCommands.renameWindow(window, name))
+    }
+
     internal fun onWindowResized(window: TmuxWindowId, columns: Int, rows: Int) {
         events.trySend(Event.Resize(window, columns, rows))
     }

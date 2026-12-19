@@ -881,11 +881,13 @@ fun ConsoleScreen(
     }
     var tmuxMenuWindow by remember { mutableStateOf<TmuxWindowId?>(null) }
     var tmuxWindowToClose by remember { mutableStateOf<TmuxWindow?>(null) }
+    var tmuxWindowToRename by remember { mutableStateOf<TmuxWindow?>(null) }
     // A window can close on the server while its menu or confirmation is open.
     LaunchedEffect(tmux?.windows) {
         val open = tmux?.windows.orEmpty().map { it.id }
         if (tmuxMenuWindow !in open) tmuxMenuWindow = null
         if (tmuxWindowToClose?.id !in open) tmuxWindowToClose = null
+        if (tmuxWindowToRename?.id !in open) tmuxWindowToRename = null
     }
     currentBridge?.takeIf { it.transport?.supportsZmodem == true }?.let { key(it) { ZmodemTransferDialog(it) } }
     val currentBridgeId = currentBridge?.host?.id
@@ -939,7 +941,7 @@ fun ConsoleScreen(
     // Check if any modal (menu or dialog) is currently active
     val anyModalActive = showKeyboardSettings || showMenu || showUrlScanDialog || showResizeDialog ||
         showDisconnectDialog || showSessionPickerDialog || showTextInputDialog || showConnectionInfoDialog ||
-        showFailedCommandsDialog || tmuxMenuWindow != null || tmuxWindowToClose != null ||
+        showFailedCommandsDialog || tmuxMenuWindow != null || tmuxWindowToClose != null || tmuxWindowToRename != null ||
         isHardwareKeyPromptActive || currentAuthBanner != null
 
     fun restartTitleBarTimer() {
@@ -1208,12 +1210,14 @@ fun ConsoleScreen(
 
     val tmuxNewWindowFailed = stringResource(R.string.console_tmux_new_window_failed)
     val tmuxCloseWindowFailed = stringResource(R.string.console_tmux_close_window_failed)
+    val tmuxRenameWindowFailed = stringResource(R.string.console_tmux_rename_window_failed)
     LaunchedEffect(tmux?.failure) {
         val failure = tmux?.failure ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(
             when (failure.action) {
                 TmuxAction.NEW_WINDOW -> tmuxNewWindowFailed
                 TmuxAction.CLOSE_WINDOW -> tmuxCloseWindowFailed
+                TmuxAction.RENAME_WINDOW -> tmuxRenameWindowFailed
             },
         )
     }
@@ -1372,6 +1376,7 @@ fun ConsoleScreen(
                     menuWindow = tmuxMenuWindow,
                     onSelectWindow = ::selectTmuxWindowPreservingKeyboard,
                     onMenuWindowChange = { tmuxMenuWindow = it },
+                    onRenameWindowRequest = { tmuxWindowToRename = it },
                     onCloseWindowRequest = { tmuxWindowToClose = it },
                     onNewWindow = viewModel::newTmuxWindow,
                     directories = tmux.directories,
@@ -1562,6 +1567,17 @@ fun ConsoleScreen(
                 onCopyCommand = { text ->
                     showFailedCommandsDialog = false
                     copyToClipboard(text, failedCommandCopied)
+                },
+            )
+        }
+
+        tmuxWindowToRename?.let { window ->
+            TmuxRenameWindowDialog(
+                window = window,
+                onDismiss = { tmuxWindowToRename = null },
+                onConfirm = { name ->
+                    tmuxWindowToRename = null
+                    viewModel.renameTmuxWindow(window.id, name)
                 },
             )
         }

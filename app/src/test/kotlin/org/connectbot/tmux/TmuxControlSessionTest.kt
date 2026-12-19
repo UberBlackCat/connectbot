@@ -20,6 +20,7 @@ package org.connectbot.tmux
 import android.app.Application
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -363,6 +364,45 @@ class TmuxControlSessionTest {
         val text = emulatorText(window(1).bridge)
         assertTrue(text, (RESET_SCREEN + "pane one\u001b[0m") in text)
         assertTrue(text, text.endsWith("\u001b[1;1H\u001b[?25hshown"))
+    }
+
+    @Test
+    fun renamingAWindowWaitsForTmuxToAnnounceTheName() = runTest(io) {
+        attachTwoWindows()
+
+        sent.clear()
+        val renaming = async { session.renameWindow(TmuxWindowId(1), "build #1") }
+        runCurrent()
+        assertEquals(listOf("rename-window -t @1 -- 'build ##1'"), sent)
+        reply()
+        runCurrent()
+        assertTrue(renaming.isCompleted)
+        // The tab keeps the old name until tmux announces the new one.
+        assertEquals("logs", window(1).name)
+        feed("%window-renamed @1 build #1")
+        assertEquals("build #1", window(1).name)
+
+        sent.clear()
+        val automatic = async { session.renameWindow(TmuxWindowId(1), null) }
+        runCurrent()
+        assertEquals(listOf("set-window-option -u -t @1 automatic-rename"), sent)
+        reply()
+        runCurrent()
+        assertTrue(automatic.isCompleted)
+        feed("%window-renamed @1 sleep")
+        assertEquals("sleep", window(1).name)
+    }
+
+    @Test
+    fun failedRenameIsReportedToTheCaller() = runTest(io) {
+        attachTwoWindows()
+
+        val renaming = async { runCatching { session.renameWindow(TmuxWindowId(1), "build") } }
+        runCurrent()
+        val number = replyNumber++
+        feed("%begin 1 $number 1", "can't find window: @1", "%error 1 $number 1")
+        assertTrue(renaming.await().exceptionOrNull() is TmuxCommandException)
+        assertEquals("logs", window(1).name)
     }
 
     @Test

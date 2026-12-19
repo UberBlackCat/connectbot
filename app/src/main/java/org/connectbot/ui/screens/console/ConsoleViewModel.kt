@@ -119,7 +119,7 @@ data class ConsoleTmuxState(
 /** A tmux command the user asked for failed; [serial] tells repeated failures apart. */
 data class TmuxActionFailure(val action: TmuxAction, val serial: Int)
 
-enum class TmuxAction { NEW_WINDOW, CLOSE_WINDOW }
+enum class TmuxAction { NEW_WINDOW, CLOSE_WINDOW, RENAME_WINDOW }
 
 /**
  * The window to show after [closed] disappeared: its nearest remaining neighbour on
@@ -136,6 +136,21 @@ internal fun tmuxNeighbourWindow(
         previous.subList(at + 1, previous.size).firstOrNull { it in current }?.let { return it }
     }
     return current.firstOrNull()
+}
+
+/** Longest window name the console sends to tmux. */
+internal const val TMUX_WINDOW_NAME_MAX_LENGTH = 64
+
+/**
+ * [text] as a tmux window name can hold it: without line breaks and other control
+ * characters, and at most [TMUX_WINDOW_NAME_MAX_LENGTH] characters (code points) long.
+ */
+internal fun tmuxWindowNameInput(text: String): String {
+    val clean = text.filterNot { it.isISOControl() }
+    val codePoints = clean.codePointCount(0, clean.length)
+    if (codePoints <= TMUX_WINDOW_NAME_MAX_LENGTH) return clean
+    // Counted in code points, so that a character outside the BMP is never cut in half.
+    return clean.substring(0, clean.offsetByCodePoints(0, TMUX_WINDOW_NAME_MAX_LENGTH))
 }
 
 /**
@@ -194,6 +209,12 @@ class ConsoleViewModel @Inject constructor(
     }
 
     private val tmuxSelections = WeakHashMap<TmuxControlSession, TmuxSelection>()
+
+    /**
+     * The tab last shown per host, kept while this console lives, so that the session a
+     * reconnect attaches shows it again.
+     */
+    private val lastTmuxWindows = mutableMapOf<UUID, TmuxWindowId>()
     private var tmuxFailureSerial = 0
 
     /**
@@ -505,15 +526,20 @@ class ConsoleViewModel @Inject constructor(
         val ids = update.windows.map { it.id }
         val selected = memory.selected
         val pending = memory.pending
+        val hostId = update.hostBridge.host.id
+        // A session this console has not shown a tab of yet, such as after a reconnect.
+        val previous = lastTmuxWindows[hostId].takeIf { selected == null }
         val target = when {
             ids.isEmpty() -> null
             pending != null && pending in ids -> pending.also { memory.pending = null }
             selected != null && selected in ids -> selected
             selected != null -> tmuxNeighbourWindow(memory.order, ids, selected)
+            previous != null && previous in ids -> previous
             update.shown != null && update.shown in ids -> update.shown
             else -> ids.first()
         }
         memory.selected = target
+        if (target != null) lastTmuxWindows[hostId] = target
         memory.order = ids
         _uiState.update { state ->
             val failure = state.tmux?.takeIf { it.session === update.session }?.failure
@@ -558,6 +584,7 @@ class ConsoleViewModel @Inject constructor(
             pending = null
             selected = window
         }
+        lastTmuxWindows[tmux.hostBridge.host.id] = window
         _uiState.update { it.copy(tmux = it.tmux?.copy(selectedWindow = window)) }
         sizeTmuxWindow(tmux.session, window, tmux.session.shownWindow.value)
     }
@@ -652,6 +679,26 @@ class ConsoleViewModel @Inject constructor(
             } catch (e: Exception) {
                 Timber.w(e, "Could not close tmux window %s", window)
                 reportTmuxFailure(session, TmuxAction.CLOSE_WINDOW)
+            }
+        }
+    }
+
+    /**
+     * Names the tmux window [window] [name] on the server; its tab follows once tmux
+     * announced the new name. A name left empty lets tmux name the window after the
+     * program running in it again.
+     */
+    fun renameTmuxWindow(window: TmuxWindowId, name: String) {
+        val session = _uiState.value.currentTmux?.session ?: return
+        val newName = tmuxWindowNameInput(name).trim().ifEmpty { null }
+        viewModelScope.launch {
+            try {
+                withContext(dispatchers.io) { session.renameWindow(window, newName) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Could not rename tmux window %s", window)
+                reportTmuxFailure(session, TmuxAction.RENAME_WINDOW)
             }
         }
     }

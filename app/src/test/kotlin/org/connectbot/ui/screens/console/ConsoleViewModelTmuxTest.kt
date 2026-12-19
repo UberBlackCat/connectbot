@@ -358,6 +358,170 @@ class ConsoleViewModelTmuxTest {
         assertFalse(viewModel.saveFontSize(w0.bridge, profile, 16))
     }
 
+    @Test
+    fun renameTargetsTheLongPressedWindowNotTheShownOne() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        val viewModel = viewModel(host)
+        assertEquals(TmuxWindowId(0), viewModel.uiState.value.tmux?.selectedWindow)
+
+        viewModel.renameTmuxWindow(TmuxWindowId(1), "  build\n\u0007 ")
+        advanceUntilIdle()
+
+        verify(session).renameWindow(TmuxWindowId(1), "build")
+        verify(session, never()).renameWindow(TmuxWindowId(0), "build")
+        assertNull(viewModel.uiState.value.tmux?.failure)
+    }
+
+    @Test
+    fun emptyNameLetsTmuxNameTheWindowAgain() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        val viewModel = viewModel(host)
+
+        viewModel.renameTmuxWindow(TmuxWindowId(1), " \t ")
+        advanceUntilIdle()
+
+        verify(session).renameWindow(TmuxWindowId(1), null)
+    }
+
+    @Test
+    fun windowNamesAreCutToWhatTmuxShouldGet() {
+        assertEquals("ab", tmuxWindowNameInput("a\r\nb\u001b"))
+        assertEquals("x".repeat(TMUX_WINDOW_NAME_MAX_LENGTH), tmuxWindowNameInput("x".repeat(100)))
+        assertEquals("älter ✓", tmuxWindowNameInput("älter ✓"))
+        // A character outside the BMP at the limit stays whole: kept when it is the 64th, dropped when the 65th.
+        val emoji = "\uD83D\uDE80"
+        assertEquals("x".repeat(63) + emoji, tmuxWindowNameInput("x".repeat(63) + emoji + "y"))
+        assertEquals("x".repeat(64), tmuxWindowNameInput("x".repeat(64) + emoji))
+        assertEquals(emoji.repeat(64), tmuxWindowNameInput(emoji.repeat(70)))
+    }
+
+    @Test
+    fun failedRenameIsReported() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        `when`(session.renameWindow(TmuxWindowId(1), "build")).thenAnswer { throw IOException("tmux: can't find window") }
+        val viewModel = viewModel(host)
+
+        viewModel.renameTmuxWindow(TmuxWindowId(1), "build")
+        advanceUntilIdle()
+
+        assertEquals(TmuxAction.RENAME_WINDOW, viewModel.uiState.value.tmux?.failure?.action)
+    }
+
+    @Test
+    fun tabLabelFollowsTheNameTmuxAnnounced() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w1) = listOf(window(0), window(1))
+        windows.value = listOf(w0, w1)
+        val viewModel = viewModel(host)
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        windows.value = listOf(w0, w1.copy(name = "build"))
+        advanceUntilIdle()
+
+        val tmux = viewModel.uiState.value.tmux
+        assertEquals(listOf("w0", "build"), tmux?.windows?.map { it.name })
+        assertEquals(TmuxWindowId(1), tmux?.selectedWindow)
+    }
+
+    @Test
+    fun reconnectShowsTheTabShownBefore() = runTest {
+        val tmuxSession = MutableStateFlow<TmuxControlSession?>(session)
+        val host = hostBridge(UUID(0, 1), tmuxSession)
+        windows.value = listOf(window(0), window(1), window(2))
+        val viewModel = viewModel(host)
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        // The connection drops; the reconnect attaches a new session, whose windows come later.
+        tmuxSession.value = null
+        advanceUntilIdle()
+        val again = FakeSession()
+        tmuxSession.value = again.session
+        advanceUntilIdle()
+        again.windows.value = listOf(window(0), window(1), window(2))
+        advanceUntilIdle()
+
+        assertEquals(TmuxWindowId(1), viewModel.uiState.value.tmux?.selectedWindow)
+        assertEquals(listOf<TmuxWindowId?>(TmuxWindowId(1)), again.shownRequests)
+    }
+
+    @Test
+    fun newBridgeForTheSameHostShowsTheTabShownBefore() = runTest {
+        val first = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        val viewModel = viewModel(first)
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        val again = FakeSession()
+        again.windows.value = listOf(window(0), window(1))
+        bridgesFlow.value = listOf(hostBridge(UUID(0, 1), MutableStateFlow(again.session)))
+        advanceUntilIdle()
+
+        assertEquals(TmuxWindowId(1), viewModel.uiState.value.tmux?.selectedWindow)
+        assertEquals(TmuxWindowId(1), again.shown.value)
+    }
+
+    @Test
+    fun reconnectShowsTheFirstTabWhenTheOneShownBeforeIsGone() = runTest {
+        val tmuxSession = MutableStateFlow<TmuxControlSession?>(session)
+        val host = hostBridge(UUID(0, 1), tmuxSession)
+        windows.value = listOf(window(0), window(1), window(2))
+        val viewModel = viewModel(host)
+        viewModel.selectTmuxWindow(TmuxWindowId(2))
+        advanceUntilIdle()
+
+        tmuxSession.value = null
+        advanceUntilIdle()
+        val again = FakeSession()
+        again.windows.value = listOf(window(0), window(1))
+        tmuxSession.value = again.session
+        advanceUntilIdle()
+
+        assertEquals(TmuxWindowId(0), viewModel.uiState.value.tmux?.selectedWindow)
+        assertEquals(TmuxWindowId(0), again.shown.value)
+    }
+
+    @Test
+    fun anotherHostDoesNotTakeTheTabOfTheFirst() = runTest {
+        val firstHost = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        val other = FakeSession()
+        other.windows.value = listOf(window(0), window(1))
+        val secondHost = hostBridge(UUID(0, 2), MutableStateFlow(other.session))
+        val viewModel = viewModel(firstHost, secondHost)
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        viewModel.selectBridge(1)
+        advanceUntilIdle()
+
+        assertEquals(TmuxWindowId(0), viewModel.uiState.value.tmux?.selectedWindow)
+    }
+
+    /** A second engine whose shown window is whatever the app asked for last. */
+    private class FakeSession {
+        val session: TmuxControlSession = mock(TmuxControlSession::class.java)
+        val windows = MutableStateFlow<List<TmuxWindow>>(emptyList())
+        val shown = MutableStateFlow<TmuxWindowId?>(null)
+        val shownRequests = mutableListOf<TmuxWindowId?>()
+
+        init {
+            `when`(session.windows).thenReturn(windows)
+            `when`(session.shownWindow).thenReturn(shown)
+            doAnswer { invocation ->
+                val window = invocation.arguments[0] as TmuxWindowId?
+                shownRequests += window
+                shown.value = window
+                null
+            }.`when`(session).showWindow(org.mockito.ArgumentMatchers.any())
+        }
+    }
+
     private fun TestScope.viewModel(vararg hosts: TerminalBridge): ConsoleViewModel {
         bridgesFlow.value = hosts.toList()
         val viewModel = ConsoleViewModel(savedStateHandle, dispatchers)
