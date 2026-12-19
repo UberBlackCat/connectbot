@@ -164,6 +164,8 @@ fun HostEditorScreen(
         onWantSessionChange = viewModel::updateWantSession,
         onStayConnectedChange = viewModel::updateStayConnected,
         onQuickDisconnectChange = viewModel::updateQuickDisconnect,
+        onTmuxControlModeChange = viewModel::updateTmuxControlMode,
+        onTmuxSessionNameChange = viewModel::updateTmuxSessionName,
         onEditAutomation = { if (uiState.hostId == EntityIds.NONE) showDraftAutomation = true else onNavigateToAutomation(uiState.hostId) },
         keyboardContent = {
             HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
@@ -241,6 +243,8 @@ fun HostEditorScreenContent(
     onMoshServerChange: (String) -> Unit = {},
     onLocaleChange: (String) -> Unit = {},
     onNavigateToKnownHosts: (UUID) -> Unit = {},
+    onTmuxControlModeChange: (Boolean) -> Unit = {},
+    onTmuxSessionNameChange: (String) -> Unit = {},
     reviewCryptoPolicy: Boolean = false,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -261,7 +265,8 @@ fun HostEditorScreenContent(
     }
     val protocols = listOf("ssh", "mosh", "telnet", "local")
     val canSave = (uiState.protocol == "local" || uiState.hostname.isNotBlank()) &&
-        (uiState.protocol != "mosh" || uiState.isMoshNetworkTimeoutValid)
+        (uiState.protocol != "mosh" || uiState.isMoshNetworkTimeoutValid) &&
+        uiState.isTmuxSettingValid
 
     EditorScaffold(
         title = stringResource(if (hostId == EntityIds.NONE) R.string.hostpref_add_host else R.string.hostpref_setting_title),
@@ -671,6 +676,49 @@ fun HostEditorScreenContent(
                 onCheckedChange = onWantSessionChange,
             )
 
+            // tmux control mode needs the session that "Start shell session" opens.
+            if (uiState.protocol == "ssh") {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
+                SwitchPreference(
+                    title = stringResource(R.string.hostpref_tmux_control_mode_title),
+                    summary = stringResource(
+                        if (uiState.wantSession) {
+                            R.string.hostpref_tmux_control_mode_summary
+                        } else {
+                            R.string.hostpref_tmux_control_mode_needs_session
+                        },
+                    ),
+                    checked = uiState.tmuxControlMode,
+                    onCheckedChange = onTmuxControlModeChange,
+                    enabled = uiState.wantSession,
+                    modifier = Modifier.testTag("tmux_control_mode_preference"),
+                )
+                if (uiState.isTmuxControlModeAvailable && uiState.tmuxControlMode) {
+                    OutlinedTextField(
+                        value = uiState.tmuxSessionName,
+                        onValueChange = onTmuxSessionNameChange,
+                        label = { Text(stringResource(R.string.hostpref_tmux_session_title)) },
+                        isError = !uiState.isTmuxSessionNameValid,
+                        supportingText = {
+                            Text(
+                                stringResource(
+                                    if (uiState.isTmuxSessionNameValid) {
+                                        R.string.hostpref_tmux_session_summary
+                                    } else {
+                                        R.string.hostpref_tmux_session_error
+                                    },
+                                ),
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .testTag("tmux_session_field"),
+                        singleLine = true,
+                    )
+                }
+            }
+
             // Stay connected
             HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
             SwitchPreference(
@@ -716,6 +764,13 @@ fun HostEditorScreenContent(
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (uiState.isTmuxControlModeAvailable && uiState.tmuxControlMode) {
+                            Text(
+                                stringResource(R.string.hostpref_postlogin_tmux_note),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                 }
@@ -1446,11 +1501,12 @@ private fun SwitchPreference(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     summary: String? = null,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1470,6 +1526,7 @@ private fun SwitchPreference(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
         )
     }
 }

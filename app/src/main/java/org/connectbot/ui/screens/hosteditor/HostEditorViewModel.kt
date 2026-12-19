@@ -88,6 +88,8 @@ data class HostEditorUiState(
     val wantSession: Boolean = true,
     val stayConnected: Boolean = false,
     val quickDisconnect: Boolean = false,
+    val tmuxControlMode: Boolean = false,
+    val tmuxSessionName: String = TmuxCommands.DEFAULT_SESSION_NAME,
     val automationCount: Int = 0,
     val jumpHostId: UUID? = null,
     val availableJumpHosts: List<Host> = emptyList(),
@@ -112,6 +114,17 @@ data class HostEditorUiState(
     val isMoshNetworkTimeoutValid: Boolean
         get() = moshNetworkTimeout.isBlank() ||
             (moshNetworkTimeout.all { it in '0'..'9' } && moshNetworkTimeout.toIntOrNull() != null)
+
+    /** tmux control mode only applies to SSH hosts that start a session. */
+    val isTmuxControlModeAvailable: Boolean
+        get() = protocol == "ssh" && wantSession
+
+    val isTmuxSessionNameValid: Boolean
+        get() = TmuxCommands.isValidSessionName(tmuxSessionName)
+
+    /** False while control mode is on with a session name tmux would not accept. */
+    val isTmuxSettingValid: Boolean
+        get() = !isTmuxControlModeAvailable || !tmuxControlMode || isTmuxSessionNameValid
 }
 
 @HiltViewModel
@@ -241,6 +254,8 @@ class HostEditorViewModel @Inject constructor(
                             wantSession = host.wantSession,
                             stayConnected = host.stayConnected,
                             quickDisconnect = host.quickDisconnect,
+                            tmuxControlMode = host.tmuxControlMode,
+                            tmuxSessionName = host.tmuxSessionName,
                             jumpHostId = host.jumpHostId,
                             ipVersion = host.ipVersion,
                             telnetEchoMode = host.telnetEchoMode,
@@ -427,6 +442,14 @@ class HostEditorViewModel @Inject constructor(
         _uiState.update { it.copy(quickDisconnect = value, hasUnsavedChanges = true) }
     }
 
+    fun updateTmuxControlMode(value: Boolean) {
+        _uiState.update { it.copy(tmuxControlMode = value, hasUnsavedChanges = true) }
+    }
+
+    fun updateTmuxSessionName(value: String) {
+        _uiState.update { it.copy(tmuxSessionName = value, hasUnsavedChanges = true) }
+    }
+
     fun updateJumpHostId(value: UUID?) {
         _uiState.update { it.copy(jumpHostId = value, hasUnsavedChanges = true) }
     }
@@ -480,6 +503,7 @@ class HostEditorViewModel @Inject constructor(
     suspend fun saveHost(): Boolean {
         if (_uiState.value.isSaving) return false
         if (_uiState.value.protocol == "mosh" && !_uiState.value.isMoshNetworkTimeoutValid) return false
+        if (!_uiState.value.isTmuxSettingValid) return false
         _uiState.update { it.copy(isSaving = true, error = null) }
         try {
             val state = _uiState.value
@@ -532,9 +556,11 @@ class HostEditorViewModel @Inject constructor(
                 moshServer = state.moshServer.ifBlank { null },
                 moshNetworkTimeout = state.moshNetworkTimeout.toIntOrNull(),
                 locale = state.locale.ifBlank { "" },
-                // Not editable here yet; keep what import or sync stored.
-                tmuxControlMode = existingHost?.tmuxControlMode ?: false,
-                tmuxSessionName = existingHost?.tmuxSessionName ?: TmuxCommands.DEFAULT_SESSION_NAME,
+                tmuxControlMode = state.tmuxControlMode,
+                // A name that is not in use (control mode off) is only kept when tmux would accept it.
+                tmuxSessionName = state.tmuxSessionName.takeIf { state.isTmuxSessionNameValid }
+                    ?: existingHost?.tmuxSessionName
+                    ?: TmuxCommands.DEFAULT_SESSION_NAME,
             )
 
             val savedHost = withContext(dispatchers.io) {

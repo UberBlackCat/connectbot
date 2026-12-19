@@ -18,12 +18,18 @@
 package org.connectbot.ui.screens.console
 
 import org.connectbot.data.EntityIds
+import org.connectbot.service.TerminalBridge
+import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxPaneId
+import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.util.HostConstants
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.mockito.Mockito.mock
 import java.util.UUID
 
 class SessionSwipeNavigationTest {
@@ -186,5 +192,39 @@ class SessionSwipeNavigationTest {
                 hasHardwareKeyboard = true,
             ),
         )
+    }
+
+    @Test
+    fun swipeOnATmuxHostMovesBetweenItsTabsAndStopsAtTheLast() {
+        val windows = (0..2).map { TmuxWindow(TmuxWindowId(it), it, "w$it", TmuxPaneId(it), mock(TerminalBridge::class.java)) }
+        val hosts = listOf(mock(TerminalBridge::class.java), mock(TerminalBridge::class.java))
+        val state = ConsoleUiState(
+            bridges = hosts,
+            currentBridgeIndex = 0,
+            tmux = ConsoleTmuxState(hosts[0], mock(TmuxControlSession::class.java), windows, selectedWindow = TmuxWindowId(2)),
+        )
+        val pages = state.swipePages()
+        assertEquals(SwipePages(current = 2, count = 3), pages)
+
+        // At the last tab a further swipe does not reach the next host.
+        assertNull(sessionSwipeTarget(pages.current, pages.count, dragX = -220f, dragY = 0f, viewportWidth = 1000, touchSlop = 20f))
+        assertEquals(1, sessionSwipeTarget(pages.current, pages.count, dragX = 220f, dragY = 0f, viewportWidth = 1000, touchSlop = 20f))
+    }
+
+    @Test
+    fun swipeOnATmuxHostWithOneTabGoesNowhere() {
+        val window = TmuxWindow(TmuxWindowId(0), 0, "w0", TmuxPaneId(0), mock(TerminalBridge::class.java))
+        val hosts = listOf(mock(TerminalBridge::class.java), mock(TerminalBridge::class.java))
+        val state = ConsoleUiState(
+            bridges = hosts,
+            tmux = ConsoleTmuxState(hosts[0], mock(TmuxControlSession::class.java), listOf(window), selectedWindow = window.id),
+        )
+        assertEquals(SwipePages(current = 0, count = 1), state.swipePages())
+    }
+
+    @Test
+    fun swipeWithoutTmuxMovesBetweenHosts() {
+        val state = ConsoleUiState(bridges = listOf(mock(TerminalBridge::class.java), mock(TerminalBridge::class.java)), currentBridgeIndex = 1)
+        assertEquals(SwipePages(current = 1, count = 2), state.swipePages())
     }
 }

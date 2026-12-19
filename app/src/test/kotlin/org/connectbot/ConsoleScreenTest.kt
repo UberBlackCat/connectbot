@@ -37,12 +37,16 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -83,10 +87,15 @@ import org.connectbot.terminal.ProgressState
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
+import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxPaneId
+import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.LocalTerminalManager
 import org.connectbot.ui.navigation.navigateToConsole
 import org.connectbot.ui.navigation.safePopBackStack
 import org.connectbot.ui.screens.console.ConsoleScreen
+import org.connectbot.ui.screens.console.ConsoleTmuxState
 import org.connectbot.ui.screens.console.ConsoleUiState
 import org.connectbot.ui.screens.console.ConsoleViewModel
 import org.connectbot.ui.screens.console.FontSizeNotice
@@ -1045,5 +1054,143 @@ class ConsoleScreenTest {
         composeTestRule.onNodeWithText("server.example").assertIsDisplayed()
         composeTestRule.onNodeWithText(context.getString(R.string.button_close)).performClick()
         composeTestRule.onNodeWithText("server.example").assertDoesNotExist()
+    }
+    private fun terminalPageBridge(host: Host): TerminalBridge {
+        val emulator = TerminalEmulatorFactory.create()
+        val bridge = mockTerminalBridge()
+        `when`(bridge.host).thenReturn(host)
+        `when`(bridge.isSessionOpen).thenReturn(true)
+        `when`(bridge.terminalEmulator).thenReturn(emulator)
+        `when`(bridge.fontSizeFlow).thenReturn(MutableStateFlow(14f))
+        `when`(bridge.fontWeightFlow).thenReturn(MutableStateFlow(TerminalFontWeight.NORMAL))
+        `when`(bridge.activeProfile).thenReturn(MutableStateFlow(null))
+        `when`(bridge.delKeyModeFlow).thenReturn(MutableStateFlow(DelKeyMode.Delete))
+        `when`(bridge.transportMessages).thenReturn(MutableSharedFlow())
+        `when`(bridge.keyboardErrors).thenReturn(MutableSharedFlow())
+        `when`(bridge.promptManager).thenReturn(PromptManager())
+        `when`(bridge.keyHandler).thenReturn(TerminalKeyListener(TerminalEmulatorKeyDispatcher(emulator)))
+        return bridge
+    }
+
+    private class TmuxConsole(
+        val host: TerminalBridge,
+        val windows: List<TmuxWindow>,
+        val state: MutableStateFlow<ConsoleUiState>,
+        val viewModel: ConsoleViewModel,
+    )
+
+    private fun showTmuxConsole(selected: Int, otherHosts: List<TerminalBridge> = emptyList()): TmuxConsole {
+        val host = Host(id = UUID(0, 1), nickname = "tmux host")
+        val hostBridge = terminalPageBridge(host)
+        val windows = listOf("shell", "vim").mapIndexed { index, name ->
+            TmuxWindow(TmuxWindowId(index), index, name, TmuxPaneId(index), terminalPageBridge(host))
+        }
+        val tmux = ConsoleTmuxState(hostBridge, mock(TmuxControlSession::class.java), windows, TmuxWindowId(selected))
+        val state = MutableStateFlow(ConsoleUiState(bridges = listOf(hostBridge) + otherHosts, isLoading = false, tmux = tmux))
+        val viewModel = mock(ConsoleViewModel::class.java)
+        `when`(viewModel.uiState).thenReturn(state)
+        `when`(viewModel.networkStatusMessages).thenReturn(MutableSharedFlow())
+        setContent(mockConsoleViewModel = viewModel)
+        navigateToConsoleScreen(host.id)
+        return TmuxConsole(hostBridge, windows, state, viewModel)
+    }
+
+    @Test
+    fun tmuxHostShowsItsWindowsAsTabsAndTheSelectedWindowsTerminal() {
+        val console = showTmuxConsole(selected = 0)
+        val (shell, vim) = console.windows
+
+        composeTestRule.onNodeWithTag("tmux_tab_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0: shell").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1: vim").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("terminal").assertIsDisplayed()
+        org.mockito.Mockito.verify(shell.bridge, org.mockito.Mockito.atLeastOnce()).terminalEmulator
+        org.mockito.Mockito.verify(vim.bridge, org.mockito.Mockito.never()).terminalEmulator
+        org.mockito.Mockito.verify(console.host, org.mockito.Mockito.never()).terminalEmulator
+
+        composeTestRule.onNodeWithText("1: vim").performClick()
+        org.mockito.Mockito.verify(console.viewModel).selectTmuxWindow(TmuxWindowId(1))
+
+        composeTestRule.runOnIdle {
+            console.state.value = console.state.value.copy(tmux = console.state.value.tmux!!.copy(selectedWindow = TmuxWindowId(1)))
+        }
+        composeTestRule.waitForIdle()
+        org.mockito.Mockito.verify(vim.bridge, org.mockito.Mockito.atLeastOnce()).terminalEmulator
+        org.mockito.Mockito.verify(console.host, org.mockito.Mockito.never()).terminalEmulator
+    }
+
+    @Test
+    fun leavingTheConsoleStopsSizingTmuxWindows() {
+        val console = showTmuxConsole(selected = 0)
+        composeTestRule.onNodeWithTag("tmux_tab_bar").assertIsDisplayed()
+        org.mockito.Mockito.verify(console.viewModel).setConsoleVisible(true)
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).setConsoleVisible(false)
+
+        composeTestRule.runOnUiThread { navController.safePopBackStack() }
+        composeTestRule.onNodeWithText("Host list").assertIsDisplayed()
+        org.mockito.Mockito.verify(console.viewModel).setConsoleVisible(false)
+    }
+
+    @Test
+    fun tmuxNewWindowButtonOpensAWindow() {
+        val console = showTmuxConsole(selected = 0)
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.console_tmux_new_window)).performClick()
+        org.mockito.Mockito.verify(console.viewModel).newTmuxWindow()
+    }
+
+    @Test
+    fun closingATmuxTabAsksBeforeKillingTheWindow() {
+        val console = showTmuxConsole(selected = 0)
+        val activity = composeTestRule.activity
+        val closeWindow = activity.getString(R.string.console_tmux_close_window)
+        val question = activity.getString(R.string.console_tmux_close_window_confirm, "vim")
+
+        composeTestRule.onNodeWithText("1: vim").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(closeWindow).performClick()
+        composeTestRule.onNodeWithText(question).assertIsDisplayed()
+        composeTestRule.onNodeWithText(activity.getString(R.string.button_cancel)).performClick()
+        composeTestRule.onNodeWithText(question).assertDoesNotExist()
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).closeTmuxWindow(TmuxWindowId(1))
+
+        composeTestRule.onNodeWithText("1: vim").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(closeWindow).performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.button_close)).performClick()
+        org.mockito.Mockito.verify(console.viewModel).closeTmuxWindow(TmuxWindowId(1))
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).closeTmuxWindow(TmuxWindowId(0))
+    }
+
+    @Test
+    fun hostWithoutTmuxHasNoTabBar() {
+        val bridge = terminalPageBridge(Host(id = UUID(0, 1), nickname = "plain host"))
+        val viewModel = mock(ConsoleViewModel::class.java)
+        `when`(viewModel.uiState).thenReturn(MutableStateFlow(ConsoleUiState(bridges = listOf(bridge), isLoading = false)))
+        `when`(viewModel.networkStatusMessages).thenReturn(MutableSharedFlow())
+        setContent(mockConsoleViewModel = viewModel)
+        navigateToConsoleScreen(UUID(0, 1))
+
+        composeTestRule.onNodeWithTag("terminal").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tmux_tab_bar").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.console_tmux_new_window)).assertDoesNotExist()
+        org.mockito.Mockito.verify(bridge, org.mockito.Mockito.atLeastOnce()).terminalEmulator
+    }
+
+    @Test
+    fun swipeOnATmuxHostStaysWithinItsTabs() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(PreferenceConstants.SWIPE_SESSIONS, true).commit()
+        val otherHost = terminalPageBridge(Host(id = UUID(0, 2), nickname = "other host"))
+        val console = showTmuxConsole(selected = 1, otherHosts = listOf(otherHost))
+
+        // The last tab: swiping on does not reach the next host.
+        composeTestRule.onNodeWithTag("terminal").performTouchInput { swipeLeft() }
+        composeTestRule.waitForIdle()
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).selectBridge(org.mockito.ArgumentMatchers.anyInt())
+        // The window ID is an Int at runtime, so an Int matcher stands for any window.
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).selectTmuxWindow(TmuxWindowId(org.mockito.ArgumentMatchers.anyInt()))
+
+        composeTestRule.onNodeWithTag("terminal").performTouchInput { swipeRight() }
+        composeTestRule.waitForIdle()
+        org.mockito.Mockito.verify(console.viewModel).selectTmuxWindow(TmuxWindowId(0))
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).selectBridge(org.mockito.ArgumentMatchers.anyInt())
     }
 }

@@ -551,6 +551,21 @@
 	<!-- Summary explaining that the console will close automatically without prompting when connection ends -->
 	<string name="hostpref_quickdisconnect_summary">"Close immediately after remote disconnect without prompting."</string>
 
+	<!-- Host editor switch (SSH hosts only) that attaches to a tmux session in control mode and shows its windows as tabs in the console. "tmux" is a program name and stays lowercase. -->
+	<string name="hostpref_tmux_control_mode_title">tmux control mode</string>
+	<!-- Summary of hostpref_tmux_control_mode_title. -->
+	<string name="hostpref_tmux_control_mode_summary">Show tmux windows as tabs (needs tmux 3.3 or later on the server)</string>
+	<!-- Summary of hostpref_tmux_control_mode_title while it is disabled because the "Start shell session" switch (hostpref_wantsession_title) is off. -->
+	<string name="hostpref_tmux_control_mode_needs_session">Needs “Start shell session”</string>
+	<!-- Label of the text field for the name of the tmux session to attach to; shown below hostpref_tmux_control_mode_title while it is on. -->
+	<string name="hostpref_tmux_session_title">tmux session</string>
+	<!-- Help text below the tmux session field. -->
+	<string name="hostpref_tmux_session_summary">Attached when connecting; created if it does not exist</string>
+	<!-- Error below the tmux session field when the name cannot be used. -->
+	<string name="hostpref_tmux_session_error">Use 1 to 64 letters, digits, “-” or “_”</string>
+	<!-- Note in the post-login automation entry of the host editor while tmux control mode is on for the host. -->
+	<string name="hostpref_postlogin_tmux_note">Not run in tmux control mode</string>
+
 	<!-- Setting for what key code is sent to the server when DEL key is pressed. -->
 	<string name="hostpref_delkey_title">"DEL Key"</string>
 
@@ -714,6 +729,18 @@
 	<string name="console_menu_reconnect">Reconnect</string>
 	<!-- Content description and dialog title for switching between active terminal sessions. -->
 	<string name="console_switch_session">Switch session</string>
+	<!-- Label of a tab in the console's tmux tab bar; %1$d is the tmux window number, %2$s the window name, for example "1: vim". -->
+	<string name="console_tmux_tab_label">%1$d: %2$s</string>
+	<!-- Content description of the "+" button at the end of the console's tmux tab bar that opens a new tmux window. -->
+	<string name="console_tmux_new_window">New tmux window</string>
+	<!-- Menu item shown on a long press on a tab of the console's tmux tab bar; also the accessibility label of that long press. -->
+	<string name="console_tmux_close_window">Close window</string>
+	<!-- Confirmation before a tmux window is closed (killed) on the server; %1$s is the window name. -->
+	<string name="console_tmux_close_window_confirm">Close tmux window “%1$s”? Programs running in it are ended.</string>
+	<!-- Snackbar when tmux did not open the new window the user asked for. -->
+	<string name="console_tmux_new_window_failed">Could not open a tmux window</string>
+	<!-- Snackbar when tmux did not close the window the user asked to close. -->
+	<string name="console_tmux_close_window_failed">Could not close the tmux window</string>
 	<!-- Button to switch to the previous active terminal session. -->
 	<string name="console_previous_session">Previous session</string>
 	<!-- Button to switch to the next active terminal session. -->

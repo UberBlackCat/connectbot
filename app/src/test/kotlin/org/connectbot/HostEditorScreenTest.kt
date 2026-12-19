@@ -463,4 +463,52 @@ class HostEditorScreenTest {
         composeTestRule.onNodeWithText("ssh").performClick()
         composeTestRule.onNodeWithText(echoTitle).assertDoesNotExist()
     }
+
+    @Test
+    fun tmuxControlModeShowsSessionFieldAndBlocksInvalidNames() {
+        navigateToHostEditorScreen(EntityIds.NONE)
+        val activity = composeTestRule.activity
+        composeTestRule.onNodeWithText("Nickname").performTextInput("test@example.com")
+        composeTestRule.onNodeWithTag("tmux_session_field").assertDoesNotExist()
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_postlogin_tmux_note)).assertDoesNotExist()
+
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_tmux_control_mode_summary)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tmux_control_mode_preference").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("tmux_session_field").performScrollTo().assert(hasText("main"))
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_postlogin_tmux_note)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_host_button").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("tmux_session_field").performTextReplacement("my:session")
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_tmux_session_error)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_host_button").assertIsNotDisplayed()
+
+        composeTestRule.onNodeWithTag("tmux_session_field").performTextReplacement("work")
+        composeTestRule.onNodeWithTag("add_host_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun tmuxControlModeNeedsAShellSessionAndSsh() {
+        navigateToHostEditorScreen(EntityIds.NONE)
+        val activity = composeTestRule.activity
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_wantsession_title)).performScrollTo().performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_tmux_control_mode_needs_session)).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("tmux_control_mode_preference").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("tmux_session_field").assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("ssh").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("telnet").performClick()
+        composeTestRule.onNodeWithTag("tmux_control_mode_preference").assertDoesNotExist()
+    }
+
+    @Test
+    fun tmuxSettingsOfAnExistingHostAreShown() {
+        val host = runBlocking {
+            repository.saveHost(Host(id = UUID(0, 43), nickname = "tmux host", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work"))
+        }
+        navigateToHostEditorScreen(host.id)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            composeTestRule.onAllNodesWithText("tmux host").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("tmux_session_field").performScrollTo().assert(hasText("work"))
+    }
 }

@@ -59,8 +59,9 @@ class TmuxCommandsTest {
 
     @Test
     fun attachCommandQuotesSessionForTheShell() {
-        assertEquals("tmux -CC new-session -A -s 'main'", TmuxCommands.attachCommand("main"))
-        assertEquals("tmux -CC new-session -A -s 'it'\\''s'", TmuxCommands.attachCommand("it's"))
+        // -u: replies keep their tab separators even when the server has no UTF-8 locale.
+        assertEquals("tmux -u -CC new-session -A -s 'main'", TmuxCommands.attachCommand("main"))
+        assertEquals("tmux -u -CC new-session -A -s 'it'\\''s'", TmuxCommands.attachCommand("it's"))
     }
 
     @Test

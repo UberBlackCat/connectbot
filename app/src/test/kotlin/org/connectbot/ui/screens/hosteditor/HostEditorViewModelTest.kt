@@ -487,6 +487,71 @@ class HostEditorViewModelTest {
     }
 
     @Test
+    fun tmuxSettingsLoadAndSaveEditedValues() = runTest {
+        val hostId = UUID(0, 44)
+        val existingHost = Host(id = hostId, nickname = "tmux", protocol = "ssh", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work")
+        `when`(repository.findHostById(hostId)).thenReturn(existingHost)
+        `when`(repository.saveHost(any(Host::class.java) ?: Host())).thenAnswer { it.arguments[0] as Host }
+
+        val viewModel = createViewModel(hostId)
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.tmuxControlMode)
+        assertEquals("work", viewModel.uiState.value.tmuxSessionName)
+
+        viewModel.updateTmuxSessionName("dev-2")
+        assertTrue(viewModel.uiState.value.hasUnsavedChanges)
+        assertTrue(viewModel.saveHost())
+        viewModel.updateTmuxControlMode(false)
+        assertTrue(viewModel.saveHost())
+
+        val hostCaptor = ArgumentCaptor.forClass(Host::class.java)
+        verify(repository, times(2)).saveHost(hostCaptor.capture() ?: Host())
+        assertEquals(listOf(true, false), hostCaptor.allValues.map { it.tmuxControlMode })
+        assertEquals(listOf("dev-2", "dev-2"), hostCaptor.allValues.map { it.tmuxSessionName })
+    }
+
+    @Test
+    fun invalidTmuxSessionNameBlocksSavingOnlyWhileControlModeIsOn() = runTest {
+        `when`(repository.saveHost(any(Host::class.java) ?: Host())).thenAnswer { it.arguments[0] as Host }
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        viewModel.updateHostname("example.com")
+        viewModel.updateTmuxControlMode(true)
+        assertEquals("main", viewModel.uiState.value.tmuxSessionName)
+
+        for (name in listOf("", "a:b", "my session", "x".repeat(65))) {
+            viewModel.updateTmuxSessionName(name)
+            assertFalse(name, viewModel.uiState.value.isTmuxSettingValid)
+            assertFalse(name, viewModel.saveHost())
+        }
+        verify(repository, never()).saveHost(any(Host::class.java) ?: Host())
+        assertTrue(viewModel.uiState.value.hasUnsavedChanges)
+
+        // Off, the name is not used: saving works and keeps a name tmux accepts.
+        viewModel.updateTmuxControlMode(false)
+        assertTrue(viewModel.uiState.value.isTmuxSettingValid)
+        assertTrue(viewModel.saveHost())
+        val hostCaptor = ArgumentCaptor.forClass(Host::class.java)
+        verify(repository).saveHost(hostCaptor.capture() ?: Host())
+        assertFalse(hostCaptor.value.tmuxControlMode)
+        assertEquals("main", hostCaptor.value.tmuxSessionName)
+    }
+
+    @Test
+    fun tmuxControlModeIsOnlyAvailableForSshHostsThatStartASession() = runTest {
+        val viewModel = createViewModel()
+        advanceUntilIdle()
+        assertTrue(viewModel.uiState.value.isTmuxControlModeAvailable)
+        viewModel.updateWantSession(false)
+        assertFalse(viewModel.uiState.value.isTmuxControlModeAvailable)
+        viewModel.updateWantSession(true)
+        for (protocol in listOf("telnet", "local")) {
+            viewModel.updateProtocol(protocol)
+            assertFalse(protocol, viewModel.uiState.value.isTmuxControlModeAvailable)
+        }
+    }
+
+    @Test
     fun testSaveHost_completesBeforeReturning() = runTest {
         val hostId = UUID(0, 42)
         val existingHost = Host(

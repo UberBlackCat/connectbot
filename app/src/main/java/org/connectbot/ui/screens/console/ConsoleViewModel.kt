@@ -21,6 +21,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +30,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -37,7 +42,12 @@ import org.connectbot.service.TerminalBridge
 import org.connectbot.service.TerminalManager
 import org.connectbot.sshlib.PortForwarder
 import org.connectbot.terminal.ProgressState
+import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowId
+import timber.log.Timber
 import java.util.UUID
+import java.util.WeakHashMap
 import javax.inject.Inject
 
 data class ConsoleUiState(
@@ -50,7 +60,54 @@ data class ConsoleUiState(
     // Progress state from OSC 9;4 escape sequences
     val progressState: ProgressState? = null,
     val progressValue: Int = 0,
-)
+    // tmux windows of the current host while its connection is in tmux control mode
+    val tmux: ConsoleTmuxState? = null,
+) {
+    /** The tmux tabs, only while they belong to the current host's connection. */
+    val currentTmux: ConsoleTmuxState?
+        get() = tmux?.takeIf { it.hostBridge === bridges.getOrNull(currentBridgeIndex) }
+
+    /** The bridge whose terminal is shown: the selected tmux window, else the host's own bridge. */
+    val terminalBridge: TerminalBridge?
+        get() = currentTmux?.selectedBridge ?: bridges.getOrNull(currentBridgeIndex)
+}
+
+/** The windows of the tmux session attached on the connection of [hostBridge]. */
+data class ConsoleTmuxState(
+    val hostBridge: TerminalBridge,
+    val session: TmuxControlSession,
+    val windows: List<TmuxWindow> = emptyList(),
+    val selectedWindow: TmuxWindowId? = null,
+    val failure: TmuxActionFailure? = null,
+) {
+    val selectedIndex: Int
+        get() = windows.indexOfFirst { it.id == selectedWindow }
+
+    val selectedBridge: TerminalBridge?
+        get() = windows.firstOrNull { it.id == selectedWindow }?.bridge
+}
+
+/** A tmux command the user asked for failed; [serial] tells repeated failures apart. */
+data class TmuxActionFailure(val action: TmuxAction, val serial: Int)
+
+enum class TmuxAction { NEW_WINDOW, CLOSE_WINDOW }
+
+/**
+ * The window to show after [closed] disappeared: its nearest remaining neighbour on
+ * the left in the [previous] order, else on the right, else the first of [current].
+ */
+internal fun tmuxNeighbourWindow(
+    previous: List<TmuxWindowId>,
+    current: List<TmuxWindowId>,
+    closed: TmuxWindowId,
+): TmuxWindowId? {
+    val at = previous.indexOf(closed)
+    if (at >= 0) {
+        previous.subList(0, at).lastOrNull { it in current }?.let { return it }
+        previous.subList(at + 1, previous.size).firstOrNull { it in current }?.let { return it }
+    }
+    return current.firstOrNull()
+}
 
 @HiltViewModel
 class ConsoleViewModel @Inject constructor(
@@ -71,10 +128,35 @@ class ConsoleViewModel @Inject constructor(
     private val _networkStatusMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val networkStatusMessages: SharedFlow<String> = _networkStatusMessages.asSharedFlow()
 
+    private val currentHostBridge = MutableStateFlow<TerminalBridge?>(null)
+
+    /** What the console keeps per tmux session, so a host's tab survives showing another host. */
+    private class TmuxSelection {
+        var selected: TmuxWindowId? = null
+
+        /** Window order of the last update, for the neighbour of a closed window. */
+        var order: List<TmuxWindowId> = emptyList()
+
+        /** Window opened by the user that tmux has not announced yet; shown once it appears. */
+        var pending: TmuxWindowId? = null
+    }
+
+    private val tmuxSelections = WeakHashMap<TmuxControlSession, TmuxSelection>()
+    private var tmuxFailureSerial = 0
+
+    /** Whether the console screen is on; only then does the phone size the tab it shows. */
+    private var consoleVisible = true
+
+    /** The session this console last asked to show a window, which then has the phone's size. */
+    private var sizedTmuxSession: TmuxControlSession? = null
+
+    init {
+        observeTmuxWindows()
+    }
+
     /** Save the captured session's font size only while that session and profile remain active. */
     suspend fun saveFontSize(bridge: TerminalBridge, profile: TerminalBridge.ActiveProfile, size: Int): Boolean {
-        val state = _uiState.value
-        if (state.bridges.getOrNull(state.currentBridgeIndex) !== bridge) return false
+        if (_uiState.value.terminalBridge !== bridge) return false
         return bridge.saveFontSize(profile, size)
     }
 
@@ -298,6 +380,7 @@ class ConsoleViewModel @Inject constructor(
         }
 
         updateCurrentBridgeProgress(allBridges, newIndex)
+        currentHostBridge.value = allBridges.getOrNull(newIndex)
     }
 
     fun selectBridge(index: Int) {
@@ -305,6 +388,146 @@ class ConsoleViewModel @Inject constructor(
             selectedHostId = _uiState.value.bridges[index].host.id
             _uiState.update { it.copy(currentBridgeIndex = index) }
             updateCurrentBridgeProgress()
+            currentHostBridge.value = _uiState.value.bridges[index]
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun observeTmuxWindows() {
+        viewModelScope.launch {
+            currentHostBridge
+                .flatMapLatest { bridge ->
+                    val sessions = bridge?.tmuxSession ?: flowOf(null)
+                    sessions.flatMapLatest { session -> if (bridge == null) flowOf(null) else tmuxUpdates(bridge, session) }
+                }
+                .collect(::onTmuxUpdate)
+        }
+    }
+
+    private fun tmuxUpdates(bridge: TerminalBridge, session: TmuxControlSession?) = if (session == null) {
+        flowOf(null)
+    } else {
+        combine(session.windows, session.shownWindow) { windows, shown -> TmuxUpdate(bridge, session, windows, shown) }
+    }
+
+    private class TmuxUpdate(
+        val hostBridge: TerminalBridge,
+        val session: TmuxControlSession,
+        val windows: List<TmuxWindow>,
+        val shown: TmuxWindowId?,
+    )
+
+    private fun onTmuxUpdate(update: TmuxUpdate?) {
+        // A host the console no longer shows gives its window back to the other clients' size.
+        sizedTmuxSession?.takeIf { it !== update?.session }?.let {
+            it.showWindow(null)
+            sizedTmuxSession = null
+        }
+        if (update == null) {
+            _uiState.update { it.copy(tmux = null) }
+            return
+        }
+        val memory = tmuxSelections.getOrPut(update.session) { TmuxSelection() }
+        val ids = update.windows.map { it.id }
+        val selected = memory.selected
+        val pending = memory.pending
+        val target = when {
+            ids.isEmpty() -> null
+            pending != null && pending in ids -> pending.also { memory.pending = null }
+            selected != null && selected in ids -> selected
+            selected != null -> tmuxNeighbourWindow(memory.order, ids, selected)
+            update.shown != null && update.shown in ids -> update.shown
+            else -> ids.first()
+        }
+        memory.selected = target
+        memory.order = ids
+        _uiState.update { state ->
+            val failure = state.tmux?.takeIf { it.session === update.session }?.failure
+            state.copy(tmux = ConsoleTmuxState(update.hostBridge, update.session, update.windows, target, failure))
+        }
+        sizeTmuxWindow(update.session, target, update.shown)
+    }
+
+    /** Lets [session] size [window] while the console is on, and no window otherwise. */
+    private fun sizeTmuxWindow(session: TmuxControlSession, window: TmuxWindowId?, shown: TmuxWindowId?) {
+        val wanted = window.takeIf { consoleVisible }
+        if (wanted != shown) session.showWindow(wanted)
+        sizedTmuxSession = session.takeIf { wanted != null }
+    }
+
+    /**
+     * Tells whether the console screen is on. While it is off, no tmux window takes the
+     * phone's size; when it comes back, the host's selected tab does again.
+     */
+    fun setConsoleVisible(visible: Boolean) {
+        if (consoleVisible == visible) return
+        consoleVisible = visible
+        if (!visible) {
+            sizedTmuxSession?.showWindow(null)
+            sizedTmuxSession = null
+            return
+        }
+        val tmux = _uiState.value.currentTmux ?: return
+        sizeTmuxWindow(tmux.session, tmux.selectedWindow, shown = null)
+    }
+
+    override fun onCleared() {
+        sizedTmuxSession?.showWindow(null)
+        sizedTmuxSession = null
+    }
+
+    /** Shows the tmux window [window] of the current host. Local only: tmux's current window stays. */
+    fun selectTmuxWindow(window: TmuxWindowId) {
+        val tmux = _uiState.value.currentTmux ?: return
+        if (tmux.windows.none { it.id == window }) return
+        tmuxSelections.getOrPut(tmux.session) { TmuxSelection() }.apply {
+            pending = null
+            selected = window
+        }
+        _uiState.update { it.copy(tmux = it.tmux?.copy(selectedWindow = window)) }
+        sizeTmuxWindow(tmux.session, window, tmux.session.shownWindow.value)
+    }
+
+    /** Opens a new tmux window on the current host and shows it once tmux announced it. */
+    fun newTmuxWindow() {
+        val session = _uiState.value.currentTmux?.session ?: return
+        viewModelScope.launch {
+            try {
+                val window = withContext(dispatchers.io) { session.newWindow() }
+                val tmux = _uiState.value.currentTmux
+                if (tmux?.session === session && tmux.windows.any { it.id == window }) {
+                    selectTmuxWindow(window)
+                } else {
+                    tmuxSelections.getOrPut(session) { TmuxSelection() }.pending = window
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Could not open a tmux window")
+                reportTmuxFailure(session, TmuxAction.NEW_WINDOW)
+            }
+        }
+    }
+
+    /** Kills the tmux window [window] on the server; the user confirmed that its programs end. */
+    fun closeTmuxWindow(window: TmuxWindowId) {
+        val session = _uiState.value.currentTmux?.session ?: return
+        viewModelScope.launch {
+            try {
+                withContext(dispatchers.io) { session.killWindow(window) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Could not close tmux window %s", window)
+                reportTmuxFailure(session, TmuxAction.CLOSE_WINDOW)
+            }
+        }
+    }
+
+    private fun reportTmuxFailure(session: TmuxControlSession, action: TmuxAction) {
+        val failure = TmuxActionFailure(action, ++tmuxFailureSerial)
+        _uiState.update { state ->
+            state.copy(tmux = state.tmux?.takeIf { it.session === session }?.copy(failure = failure) ?: state.tmux)
         }
     }
 

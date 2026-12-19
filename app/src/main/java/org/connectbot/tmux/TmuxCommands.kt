@@ -150,10 +150,14 @@ object TmuxCommands {
 
     fun newSession(name: String) = "new-session -d -s ${quote(literalFormat(name))}"
 
-    /** The command ConnectBot runs on the server to attach in control mode. */
+    /**
+     * The command ConnectBot runs on the server to attach in control mode. `-u` marks
+     * the client as UTF-8: without it, and without a UTF-8 locale on the server, tmux
+     * replaces the tabs that separate format fields in command replies with `_`.
+     */
     fun attachCommand(sessionName: String): String {
         val session = "'" + sessionName.replace("'", "'\\''") + "'"
-        return "tmux -CC new-session -A -s $session"
+        return "tmux -u -CC new-session -A -s $session"
     }
 
     private val HEX = "0123456789abcdef".toCharArray()

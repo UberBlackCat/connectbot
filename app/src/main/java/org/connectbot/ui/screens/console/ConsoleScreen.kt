@@ -172,6 +172,8 @@ import org.connectbot.terminal.SelectionController
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalAccessibilityOptions
 import org.connectbot.terminal.TerminalDimensions
+import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.LoadingScreen
 import org.connectbot.ui.LocalTerminalManager
 import org.connectbot.ui.components.AuthBannerDialog
@@ -367,6 +369,18 @@ internal fun sessionSwipeTarget(
     return targetIndex.takeIf { it != currentIndex }
 }
 
+/** Position and number of the pages a swipe moves between: the tmux tabs of a host, else the hosts. */
+@VisibleForTesting
+internal data class SwipePages(val current: Int, val count: Int)
+
+/**
+ * The pages a swipe on the terminal moves between. On a host in tmux control mode a
+ * swipe stays within its tabs; other hosts are reached through the session picker.
+ */
+@VisibleForTesting
+internal fun ConsoleUiState.swipePages(): SwipePages = currentTmux?.let { SwipePages(it.selectedIndex, it.windows.size) }
+    ?: SwipePages(currentBridgeIndex, bridges.size)
+
 @VisibleForTesting
 internal fun shouldRecordSoftwareKeyboardDismissal(
     hasImeBeenVisible: Boolean,
@@ -501,6 +515,8 @@ private fun ConsoleTerminalPage(
     onShortcutModifierChange: () -> Unit,
     modifier: Modifier = Modifier,
     terminalModifier: Modifier = Modifier,
+    // The bridge of the connection; differs from [bridge] when that shows a tmux window.
+    connectionBridge: TerminalBridge = bridge,
 ) {
     val keyboardDensity = LocalDensity.current
     var keyboardHeight by remember { mutableStateOf(0.dp) }
@@ -515,8 +531,8 @@ private fun ConsoleTerminalPage(
         }
         val delKeyMode by bridge.delKeyModeFlow.collectAsState()
 
-        LaunchedEffect(bridge, isActive) {
-            if (isActive) bridge.transportMessages.collect { snackbarHostState.showSnackbar(it) }
+        LaunchedEffect(connectionBridge, isActive) {
+            if (isActive) connectionBridge.transportMessages.collect { snackbarHostState.showSnackbar(it) }
         }
 
         LaunchedEffect(fontResult.loadFailed, fontResult.isLoading) {
@@ -612,7 +628,7 @@ private fun ConsoleTerminalPage(
                 )
             }
 
-            ConsoleAuthenticationOverlay(bridge, disconnected, connecting, termFocusRequester, onDisconnectRequest, onReconnect)
+            ConsoleAuthenticationOverlay(connectionBridge, disconnected, connecting, termFocusRequester, onDisconnectRequest, onReconnect)
         }
     }
 }
@@ -846,8 +862,24 @@ fun ConsoleScreen(
     var previousBridgeIdForSessionOpen by remember { mutableStateOf<UUID?>(null) }
     var previousSessionOpen by remember { mutableStateOf(false) }
 
-    val currentBridge = uiState.bridges
+    // The host's own bridge carries the connection; the terminal shown may be one of its tmux windows.
+    val hostBridge = uiState.bridges
         .getOrNull(uiState.currentBridgeIndex)
+    val currentBridge = uiState.terminalBridge
+    val tmux = uiState.currentTmux
+    // Only a console on screen sizes the tmux window it shows.
+    DisposableEffect(viewModel) {
+        viewModel.setConsoleVisible(true)
+        onDispose { viewModel.setConsoleVisible(false) }
+    }
+    var tmuxMenuWindow by remember { mutableStateOf<TmuxWindowId?>(null) }
+    var tmuxWindowToClose by remember { mutableStateOf<TmuxWindow?>(null) }
+    // A window can close on the server while its menu or confirmation is open.
+    LaunchedEffect(tmux?.windows) {
+        val open = tmux?.windows.orEmpty().map { it.id }
+        if (tmuxMenuWindow !in open) tmuxMenuWindow = null
+        if (tmuxWindowToClose?.id !in open) tmuxWindowToClose = null
+    }
     currentBridge?.takeIf { it.transport?.supportsZmodem == true }?.let { key(it) { ZmodemTransferDialog(it) } }
     val currentBridgeId = currentBridge?.host?.id
     var fontSizeNotice by remember(currentBridge) { mutableStateOf<FontSizeNoticeState?>(null) }
@@ -870,27 +902,28 @@ fun ConsoleScreen(
     }
     var showKeyboardSettings by rememberSaveable(currentBridgeId) { mutableStateOf(false) }
     var showConnectionInfoDialog by remember(currentBridgeId) { mutableStateOf(false) }
-    val automationState by currentBridge?.automationState?.collectAsState()
+    val automationState by hostBridge?.automationState?.collectAsState()
         ?: remember { mutableStateOf(org.connectbot.service.automation.AutomationState()) }
 
-    val consoleOwner = remember(terminalManager, currentBridge) { Any() }
-    LifecycleResumeEffect(terminalManager, currentBridge) {
-        terminalManager?.setVisibleConsole(consoleOwner, currentBridge)
+    // The manager tracks host bridges only; bells of tmux windows are reported for their host.
+    val consoleOwner = remember(terminalManager, hostBridge) { Any() }
+    LifecycleResumeEffect(terminalManager, hostBridge) {
+        terminalManager?.setVisibleConsole(consoleOwner, hostBridge)
         onPauseOrDispose {
             terminalManager?.clearVisibleConsole(consoleOwner)
         }
     }
 
-    DisposableEffect(terminalManager, currentBridge) {
+    DisposableEffect(terminalManager, hostBridge) {
         onDispose {
-            currentBridge?.let { terminalManager?.onConsoleClosed(consoleOwner, it) }
+            hostBridge?.let { terminalManager?.onConsoleClosed(consoleOwner, it) }
         }
     }
 
     // Get current prompt state to check if a hardware key dialog is active
-    val promptState by currentBridge?.promptManager?.promptState?.collectAsState()
+    val promptState by hostBridge?.promptManager?.promptState?.collectAsState()
         ?: remember { mutableStateOf(null) }
-    val authBanners by currentBridge?.authBanners?.collectAsState()
+    val authBanners by hostBridge?.authBanners?.collectAsState()
         ?: remember { mutableStateOf(emptyList()) }
     val currentAuthBanner = authBanners.firstOrNull()
     var wasHardwareKeyPromptActive by remember { mutableStateOf(false) }
@@ -899,6 +932,7 @@ fun ConsoleScreen(
     // Check if any modal (menu or dialog) is currently active
     val anyModalActive = showKeyboardSettings || showMenu || showUrlScanDialog || showResizeDialog ||
         showDisconnectDialog || showSessionPickerDialog || showTextInputDialog || showConnectionInfoDialog ||
+        tmuxMenuWindow != null || tmuxWindowToClose != null ||
         isHardwareKeyPromptActive || currentAuthBanner != null
 
     fun restartTitleBarTimer() {
@@ -965,6 +999,14 @@ fun ConsoleScreen(
             ignoreImeHiddenForBridgeId = targetBridgeId
         }
         viewModel.selectBridge(index)
+    }
+
+    // Tabs of one host share its ID, so the bridge change rule above does not apply.
+    fun selectTmuxWindowPreservingKeyboard(window: TmuxWindowId) {
+        if (window != tmux?.selectedWindow && showSoftwareKeyboard && !hasHardwareKeyboard) {
+            ignoreImeHiddenForBridgeId = currentBridgeId
+        }
+        viewModel.selectTmuxWindow(window)
     }
 
     // Resume title bar auto-hide when the overflow menu closes.
@@ -1083,13 +1125,14 @@ fun ConsoleScreen(
     }
 
     val hasMultipleSessions = uiState.bridges.size > 1 && !uiState.isLoading
-    val swipeBetweenSessions = swipeSessionsEnabled && hasMultipleSessions
+    val swipePages = uiState.swipePages()
+    val swipeBetweenSessions = swipeSessionsEnabled && !uiState.isLoading && swipePages.count > 1
     val terminalSelectionActive = selectionController?.isSelectionActive == true
     // These values are computed from bridge state and will recompute when uiState.revision changes
-    val sessionOpen = currentBridge?.isSessionOpen == true
-    val disconnected = currentBridge?.isDisconnected == true
-    val connecting = currentBridge?.isConnecting == true
-    val canForwardPorts = currentBridge?.canFowardPorts() == true
+    val sessionOpen = hostBridge?.isSessionOpen == true
+    val disconnected = hostBridge?.isDisconnected == true
+    val connecting = hostBridge?.isConnecting == true
+    val canForwardPorts = hostBridge?.canFowardPorts() == true
     val snackbarHostState = remember { SnackbarHostState() }
 
     val isConnectionActive = currentBridge != null && !disconnected
@@ -1154,6 +1197,18 @@ fun ConsoleScreen(
         viewModel.networkStatusMessages.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
+    }
+
+    val tmuxNewWindowFailed = stringResource(R.string.console_tmux_new_window_failed)
+    val tmuxCloseWindowFailed = stringResource(R.string.console_tmux_close_window_failed)
+    LaunchedEffect(tmux?.failure) {
+        val failure = tmux?.failure ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(
+            when (failure.action) {
+                TmuxAction.NEW_WINDOW -> tmuxNewWindowFailed
+                TmuxAction.CLOSE_WINDOW -> tmuxCloseWindowFailed
+            },
+        )
     }
 
     // Show snackbar when there's an error
@@ -1285,6 +1340,18 @@ fun ConsoleScreen(
                 .windowInsetsPadding(WindowInsets.imeAnimationTarget)
                 .onPreviewKeyEvent(handleShortcut),
         ) {
+            // Part of the content, so it stays visible while the title bar hides.
+            if (tmux != null && !uiState.isLoading) {
+                TmuxTabBar(
+                    windows = tmux.windows,
+                    selectedWindow = tmux.selectedWindow,
+                    menuWindow = tmuxMenuWindow,
+                    onSelectWindow = ::selectTmuxWindowPreservingKeyboard,
+                    onMenuWindowChange = { tmuxMenuWindow = it },
+                    onCloseWindowRequest = { tmuxWindowToClose = it },
+                    onNewWindow = viewModel::newTmuxWindow,
+                )
+            }
             if (automationState.running || automationState.error != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
@@ -1299,7 +1366,7 @@ fun ConsoleScreen(
                         }
                     }
                     if (automationState.running) {
-                        TextButton(onClick = { currentBridge?.cancelAutomation() }) {
+                        TextButton(onClick = { hostBridge?.cancelAutomation() }) {
                             Text(stringResource(R.string.automation_cancel_run))
                         }
                     }
@@ -1316,22 +1383,30 @@ fun ConsoleScreen(
                             .fillMaxWidth()
                             .weight(1f),
                     ) {
-                        val bridge = uiState.bridges[uiState.currentBridgeIndex]
+                        val pageHostBridge = uiState.bridges[uiState.currentBridgeIndex]
+                        val bridge = tmux?.selectedBridge ?: pageHostBridge
                         val terminalModifier = if (swipeBetweenSessions) {
                             Modifier.sessionSwipeNavigation(
-                                currentIndex = uiState.currentBridgeIndex,
-                                sessionCount = uiState.bridges.size,
+                                currentIndex = swipePages.current,
+                                sessionCount = swipePages.count,
                                 selectionActive = terminalSelectionActive,
-                                onSwipeToSession = { index -> selectBridgePreservingKeyboard(index) },
+                                onSwipeToSession = { index ->
+                                    if (tmux != null) {
+                                        tmux.windows.getOrNull(index)?.let { selectTmuxWindowPreservingKeyboard(it.id) }
+                                    } else {
+                                        selectBridgePreservingKeyboard(index)
+                                    }
+                                },
                                 onInteraction = { handleTerminalInteraction(isInteraction = false) },
                             )
                         } else {
                             Modifier
                         }
 
-                        key(bridge.host.id) {
+                        key(bridge.host.id, tmux?.selectedWindow) {
                             ConsoleTerminalPage(
                                 bridge = bridge,
+                                connectionBridge = pageHostBridge,
                                 disconnected = disconnected,
                                 connecting = connecting,
                                 isActive = true,
@@ -1356,7 +1431,7 @@ fun ConsoleScreen(
                                 onImeVisibilityChange = { imeVisible = it },
                                 onTextInputRequest = { showTextInputDialog = true },
                                 onDisconnectRequest = {
-                                    bridge.dispatchDisconnect(DisconnectReason.USER_REQUESTED)
+                                    pageHostBridge.dispatchDisconnect(DisconnectReason.USER_REQUESTED)
                                 },
                                 onKeyboardScrollInProgressChange = { inProgress ->
                                     keyboardScrollInProgress = inProgress
@@ -1367,7 +1442,7 @@ fun ConsoleScreen(
                                 onOpenUrl = ::openUrl,
                                 onPasteRequest = ::pasteClipboardContents,
                                 onInterceptKey = handleShortcut,
-                                onReconnect = { viewModel.reconnect(bridge) },
+                                onReconnect = { viewModel.reconnect(pageHostBridge) },
                                 snackbarHostState = snackbarHostState,
                                 showImeToggleKey = showImeToggleKey,
                                 isComposeModeActive = composeController?.isComposeModeActive == true,
@@ -1443,7 +1518,18 @@ fun ConsoleScreen(
             AuthBannerDialog(
                 banner = banner,
                 onDismiss = {
-                    currentBridge?.dismissAuthBanner(banner.id)
+                    hostBridge?.dismissAuthBanner(banner.id)
+                },
+            )
+        }
+
+        tmuxWindowToClose?.let { window ->
+            TmuxCloseWindowDialog(
+                window = window,
+                onDismiss = { tmuxWindowToClose = null },
+                onConfirm = {
+                    tmuxWindowToClose = null
+                    viewModel.closeTmuxWindow(window.id)
                 },
             )
         }
@@ -1464,13 +1550,13 @@ fun ConsoleScreen(
             )
         }
 
-        if (showDisconnectDialog && currentBridge != null) {
+        if (showDisconnectDialog && hostBridge != null) {
             HostDisconnectDialog(
-                host = currentBridge.host,
+                host = hostBridge.host,
                 onDismiss = { showDisconnectDialog = false },
                 onConfirm = {
                     showDisconnectDialog = false
-                    currentBridge.dispatchDisconnect(DisconnectReason.USER_REQUESTED)
+                    hostBridge.dispatchDisconnect(DisconnectReason.USER_REQUESTED)
                 },
             )
         }
@@ -1508,7 +1594,7 @@ fun ConsoleScreen(
             TopAppBar(
                 title = {
                     Text(
-                        currentBridge?.host?.nickname
+                        hostBridge?.host?.nickname
                             ?: stringResource(R.string.console_default_title),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1601,7 +1687,7 @@ fun ConsoleScreen(
                                     text = { Text(stringResource(R.string.console_menu_reconnect)) },
                                     onClick = {
                                         showMenu = false
-                                        viewModel.reconnect(currentBridge)
+                                        viewModel.reconnect(hostBridge)
                                     },
                                     leadingIcon = {
                                         Icon(Icons.Default.Refresh, contentDescription = null)
@@ -1722,7 +1808,7 @@ fun ConsoleScreen(
                                     text = { Text(stringResource(R.string.console_menu_portforwards)) },
                                     onClick = {
                                         showMenu = false
-                                        currentBridge.host.id.let {
+                                        hostBridge.host.id.let {
                                             onNavigateToPortForwards(
                                                 it,
                                             )

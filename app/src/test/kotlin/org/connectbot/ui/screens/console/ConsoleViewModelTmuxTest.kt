@@ -1,0 +1,383 @@
+/*
+ * ConnectBot: simple, powerful, open-source SSH client for Android
+ * Copyright 2026 Kenny Root
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.connectbot.ui.screens.console
+
+import androidx.lifecycle.SavedStateHandle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.connectbot.data.EntityIds
+import org.connectbot.data.entity.Host
+import org.connectbot.di.CoroutineDispatchers
+import org.connectbot.service.TerminalBridge
+import org.connectbot.service.TerminalManager
+import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxPaneId
+import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowId
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.mockito.Mockito.doAnswer
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.never
+import org.mockito.Mockito.verify
+import org.mockito.Mockito.`when`
+import java.io.IOException
+import java.util.UUID
+
+/** The tmux tabs of a host in control mode, as the console view model keeps them. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class ConsoleViewModelTmuxTest {
+    private val testDispatcher = StandardTestDispatcher()
+    private val dispatchers = CoroutineDispatchers(default = testDispatcher, io = testDispatcher, main = testDispatcher)
+    private lateinit var terminalManager: TerminalManager
+    private lateinit var savedStateHandle: SavedStateHandle
+    private val bridgesFlow = MutableStateFlow<List<TerminalBridge>>(emptyList())
+
+    private val session = mock(TmuxControlSession::class.java)
+    private val windows = MutableStateFlow<List<TmuxWindow>>(emptyList())
+    private val shown = MutableStateFlow<TmuxWindowId?>(null)
+    private val shownRequests = mutableListOf<TmuxWindowId?>()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(testDispatcher)
+        terminalManager = mock(TerminalManager::class.java)
+        savedStateHandle = mock(SavedStateHandle::class.java)
+        `when`(terminalManager.bridgesFlow).thenReturn(bridgesFlow)
+        `when`(terminalManager.hostStatusChangedFlow).thenReturn(MutableSharedFlow())
+        `when`(savedStateHandle.get<String>("hostId")).thenReturn(EntityIds.NONE.toString())
+        `when`(session.windows).thenReturn(windows)
+        `when`(session.shownWindow).thenReturn(shown)
+        // Like the engine: the shown window is whatever the app asked for last.
+        doAnswer { invocation ->
+            val window = invocation.arguments[0] as TmuxWindowId?
+            shownRequests += window
+            shown.value = window
+            null
+        }.`when`(session).showWindow(org.mockito.ArgumentMatchers.any())
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun hostInControlModeShowsItsFirstWindow() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w1) = listOf(window(0), window(1))
+        windows.value = listOf(w0, w1)
+        val viewModel = viewModel(host)
+
+        val state = viewModel.uiState.value
+        assertEquals(listOf(w0, w1), state.tmux?.windows)
+        assertEquals(TmuxWindowId(0), state.tmux?.selectedWindow)
+        assertSame(w0.bridge, state.terminalBridge)
+        assertEquals(listOf<TmuxWindowId?>(TmuxWindowId(0)), shownRequests)
+    }
+
+    @Test
+    fun hostWithoutControlModeHasNoTabs() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(null))
+        val viewModel = viewModel(host)
+
+        assertNull(viewModel.uiState.value.tmux)
+        assertSame(host, viewModel.uiState.value.terminalBridge)
+        verify(session, never()).showWindow(org.mockito.ArgumentMatchers.any())
+    }
+
+    @Test
+    fun selectingATabShowsItsWindowAndItsTerminal() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w1) = listOf(window(0), window(1))
+        windows.value = listOf(w0, w1)
+        val viewModel = viewModel(host)
+
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(1), shown.value)
+        // Swiping or tapping a tab that tmux does not know is ignored.
+        viewModel.selectTmuxWindow(TmuxWindowId(9))
+        advanceUntilIdle()
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+    }
+
+    @Test
+    fun closedWindowShowsItsLeftNeighbourElseItsRightOne() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w1, w2, w3) = listOf(window(0), window(1), window(2), window(3))
+        windows.value = listOf(w0, w1, w2, w3)
+        val viewModel = viewModel(host)
+
+        // Left neighbour: w1, not the first window w0.
+        viewModel.selectTmuxWindow(TmuxWindowId(2))
+        advanceUntilIdle()
+        shown.value = null // the engine forgets the shown window when it closes
+        windows.value = listOf(w0, w1, w3)
+        advanceUntilIdle()
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(1), shown.value)
+
+        // No left neighbour: the right one, w1, not the last window w3.
+        viewModel.selectTmuxWindow(TmuxWindowId(0))
+        advanceUntilIdle()
+        shown.value = null
+        windows.value = listOf(w1, w3)
+        advanceUntilIdle()
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(1), shown.value)
+    }
+
+    @Test
+    fun closingAnotherWindowKeepsTheShownOne() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w1, w2) = listOf(window(0), window(1), window(2))
+        windows.value = listOf(w0, w1, w2)
+        val viewModel = viewModel(host)
+        viewModel.selectTmuxWindow(TmuxWindowId(2))
+        advanceUntilIdle()
+
+        windows.value = listOf(w1, w2)
+        advanceUntilIdle()
+        assertSame(w2.bridge, viewModel.uiState.value.terminalBridge)
+    }
+
+    @Test
+    fun neighbourOfAClosedWindowIsLeftThenRight() {
+        val (a, b, c, d) = listOf(TmuxWindowId(1), TmuxWindowId(2), TmuxWindowId(3), TmuxWindowId(4))
+        assertEquals(b, tmuxNeighbourWindow(listOf(a, b, c, d), listOf(a, b, d), c))
+        // Both left neighbours closed at once: the nearest left one that remains, else right.
+        assertEquals(a, tmuxNeighbourWindow(listOf(a, b, c, d), listOf(a, d), c))
+        assertEquals(d, tmuxNeighbourWindow(listOf(a, b, c, d), listOf(d), c))
+        assertEquals(b, tmuxNeighbourWindow(listOf(a, b), listOf(b), a))
+        assertNull(tmuxNeighbourWindow(listOf(a), emptyList(), a))
+    }
+
+    @Test
+    fun newWindowIsShownOnceTmuxAnnouncesIt() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val w0 = window(0)
+        val w5 = window(5)
+        windows.value = listOf(w0)
+        `when`(session.newWindow()).thenReturn(TmuxWindowId(5))
+        val viewModel = viewModel(host)
+
+        viewModel.newTmuxWindow()
+        advanceUntilIdle()
+        assertSame("Not shown before tmux lists it", w0.bridge, viewModel.uiState.value.terminalBridge)
+
+        windows.value = listOf(w0, w5)
+        advanceUntilIdle()
+        assertSame(w5.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(5), shown.value)
+    }
+
+    @Test
+    fun newWindowAlreadyListedIsShownAtOnce() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w5) = listOf(window(0), window(5))
+        windows.value = listOf(w0)
+        `when`(session.newWindow()).thenAnswer {
+            windows.value = listOf(w0, w5)
+            TmuxWindowId(5)
+        }
+        val viewModel = viewModel(host)
+
+        viewModel.newTmuxWindow()
+        advanceUntilIdle()
+        assertSame(w5.bridge, viewModel.uiState.value.terminalBridge)
+    }
+
+    @Test
+    fun closeKillsTheWindowOnTheServer() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        val viewModel = viewModel(host)
+
+        viewModel.closeTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        verify(session).killWindow(TmuxWindowId(1))
+        verify(session, never()).killWindow(TmuxWindowId(0))
+        assertNull(viewModel.uiState.value.tmux?.failure)
+    }
+
+    @Test
+    fun failedTmuxCommandsAreReported() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        `when`(session.newWindow()).thenAnswer { throw IOException("tmux: no space for new window") }
+        `when`(session.killWindow(TmuxWindowId(0))).thenAnswer { throw IOException("tmux: can't find window") }
+        val viewModel = viewModel(host)
+
+        viewModel.newTmuxWindow()
+        advanceUntilIdle()
+        val first = viewModel.uiState.value.tmux?.failure
+        assertEquals(TmuxAction.NEW_WINDOW, first?.action)
+
+        viewModel.closeTmuxWindow(TmuxWindowId(0))
+        advanceUntilIdle()
+        val second = viewModel.uiState.value.tmux?.failure
+        assertEquals(TmuxAction.CLOSE_WINDOW, second?.action)
+        assertFalse(first == second)
+    }
+
+    @Test
+    fun endOfControlModeReturnsToTheHostTerminal() = runTest {
+        val tmuxSession = MutableStateFlow<TmuxControlSession?>(session)
+        val host = hostBridge(UUID(0, 1), tmuxSession)
+        windows.value = listOf(window(0))
+        val viewModel = viewModel(host)
+        assertTrue(viewModel.uiState.value.tmux != null)
+
+        tmuxSession.value = null
+        advanceUntilIdle()
+
+        assertNull(viewModel.uiState.value.tmux)
+        assertSame(host, viewModel.uiState.value.terminalBridge)
+    }
+
+    @Test
+    fun tabsFollowTheSelectedHost() = runTest {
+        val tmuxHost = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val plainHost = hostBridge(UUID(0, 2), MutableStateFlow(null))
+        windows.value = listOf(window(0))
+        val viewModel = viewModel(tmuxHost, plainHost)
+        assertTrue(viewModel.uiState.value.tmux != null)
+
+        viewModel.selectBridge(1)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.tmux)
+        assertSame(plainHost, viewModel.uiState.value.terminalBridge)
+
+        viewModel.selectBridge(0)
+        advanceUntilIdle()
+        assertEquals(TmuxWindowId(0), viewModel.uiState.value.tmux?.selectedWindow)
+    }
+
+    @Test
+    fun leavingATmuxHostGivesBackTheWindowSizeAndReturningShowsTheSameTab() = runTest {
+        val tmuxHost = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val plainHost = hostBridge(UUID(0, 2), MutableStateFlow(null))
+        val (w0, w1, w2) = listOf(window(0), window(1), window(2))
+        windows.value = listOf(w0, w1, w2)
+        val viewModel = viewModel(tmuxHost, plainHost)
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        viewModel.selectBridge(1)
+        advanceUntilIdle()
+        assertNull("The phone no longer sizes a window it does not show", shown.value)
+
+        viewModel.selectBridge(0)
+        advanceUntilIdle()
+        assertEquals(TmuxWindowId(1), shown.value)
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+    }
+
+    @Test
+    fun closedConsoleGivesBackTheWindowSizeAndReopeningShowsTheSameTab() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1))
+        val viewModel = viewModel(host)
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+
+        viewModel.setConsoleVisible(false)
+        advanceUntilIdle()
+        assertNull(shown.value)
+        // Changes while closed do not size anything.
+        windows.value = listOf(window(0), window(1), window(2))
+        advanceUntilIdle()
+        assertNull(shown.value)
+
+        viewModel.setConsoleVisible(true)
+        advanceUntilIdle()
+        assertEquals(TmuxWindowId(1), shown.value)
+    }
+
+    @Test
+    fun tabsOfAnotherHostAreNeverShownForTheCurrentHost() = runTest {
+        val tmuxHost = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val plainHost = hostBridge(UUID(0, 2), MutableStateFlow(null))
+        windows.value = listOf(window(0))
+        val viewModel = viewModel(tmuxHost, plainHost)
+
+        // Before the tmux observer caught up with the switch.
+        viewModel.selectBridge(1)
+        val state = viewModel.uiState.value
+        assertSame(plainHost, state.terminalBridge)
+        assertNull(state.currentTmux)
+        assertEquals(SwipePages(current = 1, count = 2), state.swipePages())
+    }
+
+    @Test
+    fun fontSizeIsSavedForTheShownWindowOnly() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        val (w0, w1) = listOf(window(0), window(1))
+        windows.value = listOf(w0, w1)
+        val profile = TerminalBridge.ActiveProfile(UUID(0, 3), UUID(0, 3))
+        `when`(w0.bridge.saveFontSize(profile, 16)).thenReturn(true)
+        val viewModel = viewModel(host)
+
+        assertTrue(viewModel.saveFontSize(w0.bridge, profile, 16))
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        assertFalse(viewModel.saveFontSize(w0.bridge, profile, 16))
+    }
+
+    private fun TestScope.viewModel(vararg hosts: TerminalBridge): ConsoleViewModel {
+        bridgesFlow.value = hosts.toList()
+        val viewModel = ConsoleViewModel(savedStateHandle, dispatchers)
+        viewModel.setTerminalManager(terminalManager)
+        advanceUntilIdle()
+        return viewModel
+    }
+
+    private fun hostBridge(id: UUID, tmuxSession: MutableStateFlow<TmuxControlSession?>): TerminalBridge {
+        val bridge = mock(TerminalBridge::class.java)
+        `when`(bridge.host).thenReturn(Host(id = id, nickname = "test@example.com", hostname = "example.com", protocol = "ssh", username = "test"))
+        `when`(bridge.progressState).thenReturn(MutableStateFlow(null))
+        `when`(bridge.networkStatusMessages).thenReturn(MutableSharedFlow())
+        `when`(bridge.tmuxSession).thenReturn(tmuxSession)
+        return bridge
+    }
+
+    private fun window(index: Int) = TmuxWindow(
+        id = TmuxWindowId(index),
+        index = index,
+        name = "w$index",
+        activePane = TmuxPaneId(index),
+        bridge = mock(TerminalBridge::class.java),
+    )
+}
