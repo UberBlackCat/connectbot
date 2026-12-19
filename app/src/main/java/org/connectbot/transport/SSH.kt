@@ -983,37 +983,50 @@ open class SSH : AbsTransport {
                 client?.enableAgentForwarding(ConnectBotAgentProvider())
             }
 
-            val openedSession = client?.openSession()
-            if (openedSession == null) {
-                bridge?.outputLine(manager?.res?.getString(R.string.terminal_session_failed))
-                onDisconnect(DisconnectReason.IO_ERROR)
-                return
-            }
-            session = openedSession
-            outputDrained = CompletableDeferred()
-            val failure = when {
-                !openedSession.requestPty(getEmulation() ?: "xterm", columns, rows, width, height) -> R.string.terminal_pty_rejected
-                !openedSession.requestShell() -> R.string.terminal_shell_rejected
-                else -> null
-            }
-            if (failure != null) {
-                bridge?.outputLine(manager?.res?.getString(failure))
-                openedSession.close()
-                session = null
-                outputDrained?.complete(Unit)
-                onDisconnect(DisconnectReason.IO_ERROR)
-                return
-            }
-
-            sessionOpen = true
-
-            bridge?.onConnected()
+            openInteractiveSession()
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             outputDrained?.complete(Unit)
             Timber.e(e, "Problem while trying to create PTY in finishConnection()")
             onDisconnect()
         }
+    }
+
+    /**
+     * Opens the session the user works in once authenticated, and reports it with
+     * [TerminalBridge.onConnected]. Subclasses may run something other than a login shell.
+     */
+    protected open suspend fun openInteractiveSession() {
+        openShellSession()
+    }
+
+    /** Opens a PTY session running the login shell. */
+    protected suspend fun openShellSession() {
+        val openedSession = client?.openSession()
+        if (openedSession == null) {
+            bridge?.outputLine(manager?.res?.getString(R.string.terminal_session_failed))
+            onDisconnect(DisconnectReason.IO_ERROR)
+            return
+        }
+        session = openedSession
+        outputDrained = CompletableDeferred()
+        val failure = when {
+            !openedSession.requestPty(getEmulation() ?: "xterm", columns, rows, width, height) -> R.string.terminal_pty_rejected
+            !openedSession.requestShell() -> R.string.terminal_shell_rejected
+            else -> null
+        }
+        if (failure != null) {
+            bridge?.outputLine(manager?.res?.getString(failure))
+            openedSession.close()
+            session = null
+            outputDrained?.complete(Unit)
+            onDisconnect(DisconnectReason.IO_ERROR)
+            return
+        }
+
+        sessionOpen = true
+
+        bridge?.onConnected()
     }
 
     private suspend fun connectToJumpHost(jumpHost: Host, destination: Host, jumpTransportFactory: TransportFactory?, dispatchers: CoroutineDispatchers, globalCrypto: HostCryptoConfig): TransportFactory? {

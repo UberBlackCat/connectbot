@@ -40,6 +40,16 @@ object TransportFactory {
     fun getTransport(protocol: String?): AbsTransport? = Transport.fromProtocol(protocol)?.createInstance()
 
     /**
+     * Get the transport that connects [host]. SSH hosts with tmux control mode
+     * enabled attach to tmux; every other protocol ignores that setting.
+     */
+    fun getTransport(host: Host): AbsTransport? = if (host.tmuxControlMode && host.protocol == SSH.getProtocolName()) {
+        TmuxControlSsh()
+    } else {
+        getTransport(host.protocol)
+    }
+
+    /**
      * Parse a URI string for a given scheme.
      * @param scheme The URI scheme (protocol)
      * @param input The input string to parse

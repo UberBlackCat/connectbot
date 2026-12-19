@@ -158,4 +158,16 @@ class HostConfigJsonTest {
         assertThat(restored.telnetNonBinaryPolicy).isEqualTo(original.telnetNonBinaryPolicy)
         assertThat(restored.telnetNewlinePolicy).isEqualTo(original.telnetNewlinePolicy)
     }
+
+    @Test
+    fun tmuxControlModeSurvivesJsonRoundTrip() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database.hostDao().insert(Host(nickname = "tmux", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work"))
+        val json = HostConfigJson.exportToJson(context, database).first
+        database.clearAllTables()
+        HostConfigJson.importFromJson(context, database, json)
+        val restored = database.hostDao().getAll().single()
+        assertThat(restored.tmuxControlMode).isTrue()
+        assertThat(restored.tmuxSessionName).isEqualTo("work")
+    }
 }

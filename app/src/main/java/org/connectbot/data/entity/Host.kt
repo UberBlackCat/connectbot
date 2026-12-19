@@ -160,6 +160,14 @@ data class Host(
 
     @ColumnInfo(name = "telnet_newline_policy", defaultValue = "'LF_TO_CRLF'")
     val telnetNewlinePolicy: TelnetNewlinePolicy = TelnetNewlinePolicy.LF_TO_CRLF,
+
+    /** SSH only: attach to [tmuxSessionName] with `tmux -CC` and show each tmux window as its own terminal. */
+    @ColumnInfo(name = "tmux_control_mode", defaultValue = "0")
+    val tmuxControlMode: Boolean = false,
+
+    /** tmux session to attach to, or create, in control mode; see [org.connectbot.tmux.TmuxCommands.isValidSessionName]. */
+    @ColumnInfo(name = "tmux_session_name", defaultValue = "'main'")
+    val tmuxSessionName: String = "main",
 ) {
     /**
      * Get the URI representation of this host (Java interop helper).

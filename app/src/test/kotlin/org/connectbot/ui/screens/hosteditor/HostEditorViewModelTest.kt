@@ -465,6 +465,28 @@ class HostEditorViewModelTest {
     }
 
     @Test
+    fun saveHostKeepsTmuxControlModeSettings() = runTest {
+        val hostId = UUID(0, 43)
+        val existingHost = Host(id = hostId, nickname = "tmux", protocol = "ssh", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work")
+        `when`(repository.findHostById(hostId)).thenReturn(existingHost)
+        `when`(securePasswordStorage.hasPassword(hostId)).thenReturn(false)
+        `when`(repository.saveHost(any(Host::class.java) ?: Host())).thenAnswer { invocation ->
+            invocation.arguments[0] as Host
+        }
+
+        val viewModel = createViewModel(hostId)
+        advanceUntilIdle()
+        viewModel.updatePort("2222")
+        viewModel.saveHost()
+        advanceUntilIdle()
+
+        val hostCaptor = ArgumentCaptor.forClass(Host::class.java)
+        verify(repository).saveHost(hostCaptor.capture() ?: Host())
+        assertEquals(true, hostCaptor.value.tmuxControlMode)
+        assertEquals("work", hostCaptor.value.tmuxSessionName)
+    }
+
+    @Test
     fun testSaveHost_completesBeforeReturning() = runTest {
         val hostId = UUID(0, 42)
         val existingHost = Host(

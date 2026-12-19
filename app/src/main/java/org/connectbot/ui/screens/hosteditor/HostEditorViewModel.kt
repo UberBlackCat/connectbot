@@ -53,6 +53,7 @@ import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.sshlib.AlgorithmCategory
 import org.connectbot.sshlib.SshAlgorithm
 import org.connectbot.sshlib.SshCryptoPolicy
+import org.connectbot.tmux.TmuxCommands
 import org.connectbot.transport.Transport
 import org.connectbot.ui.screens.automation.AutomationDraftCodec
 import org.connectbot.util.CryptoProviderState
@@ -531,6 +532,9 @@ class HostEditorViewModel @Inject constructor(
                 moshServer = state.moshServer.ifBlank { null },
                 moshNetworkTimeout = state.moshNetworkTimeout.toIntOrNull(),
                 locale = state.locale.ifBlank { "" },
+                // Not editable here yet; keep what import or sync stored.
+                tmuxControlMode = existingHost?.tmuxControlMode ?: false,
+                tmuxSessionName = existingHost?.tmuxSessionName ?: TmuxCommands.DEFAULT_SESSION_NAME,
             )
 
             val savedHost = withContext(dispatchers.io) {

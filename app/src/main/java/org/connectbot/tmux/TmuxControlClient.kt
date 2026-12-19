@@ -18,6 +18,7 @@
 package org.connectbot.tmux
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.sync.Mutex
@@ -27,6 +28,13 @@ import java.io.IOException
 class TmuxCommandException(val command: String, val result: TmuxCommandResult) : IOException("tmux: $command: ${result.text}")
 
 class TmuxControlClosedException(message: String) : IOException(message)
+
+/**
+ * A command reply and its place among notifications: tmux sent [notificationsBefore]
+ * notifications on [TmuxControlClient.notifications] before this reply. A consumer
+ * that counts the notifications it receives can tell which ones the command already saw.
+ */
+class TmuxReply(val result: TmuxCommandResult, val notificationsBefore: Long)
 
 /**
  * Talks to one `tmux -CC` client over a byte stream.
@@ -42,13 +50,21 @@ class TmuxControlClient(private val write: suspend (ByteArray) -> Unit) {
     private val sendMutex = Mutex()
     private val _notifications = Channel<TmuxNotification>(Channel.UNLIMITED)
 
-    private class Pending(val command: String, val reply: CompletableDeferred<TmuxCommandResult>)
+    private class Pending(val command: String, val reply: CompletableDeferred<TmuxReply>)
+
+    // Only touched while feeding, which happens on one reader at a time.
+    private var notificationCount = 0L
 
     /** Completes when tmux announced control mode. */
     val entered = CompletableDeferred<Unit>()
 
     /** Completes with the `%exit` reason (null for a plain detach) once control mode ended. */
     val exited = CompletableDeferred<String?>()
+
+    /** Whether tmux itself ended control mode with `%exit`, rather than the stream closing. */
+    @Volatile
+    var exitReceived = false
+        private set
 
     val notifications: ReceiveChannel<TmuxNotification> get() = _notifications
 
@@ -61,13 +77,15 @@ class TmuxControlClient(private val write: suspend (ByteArray) -> Unit) {
             override fun onCommandResult(result: TmuxCommandResult) {
                 if (!result.fromClient) return
                 val next = synchronized(lock) { pending.removeFirstOrNull() } ?: return
-                next.reply.complete(result)
+                next.reply.complete(TmuxReply(result, notificationCount))
             }
 
             override fun onNotification(notification: TmuxNotification) {
                 if (notification is TmuxNotification.Exit) {
+                    exitReceived = true
                     finish(notification.reason, "tmux left control mode")
                 }
+                notificationCount++
                 _notifications.trySend(notification)
             }
         },
@@ -85,18 +103,7 @@ class TmuxControlClient(private val write: suspend (ByteArray) -> Unit) {
     }
 
     /** Sends [command] and waits for its reply, which may be an error. */
-    suspend fun command(command: String): TmuxCommandResult {
-        require('\n' !in command && '\r' !in command) { "tmux commands must be a single line" }
-        val reply = CompletableDeferred<TmuxCommandResult>()
-        sendMutex.withLock {
-            synchronized(lock) {
-                if (exited.isCompleted) throw TmuxControlClosedException("tmux control mode has ended")
-                pending.addLast(Pending(command, reply))
-            }
-            write((command + "\n").encodeToByteArray())
-        }
-        return reply.await()
-    }
+    suspend fun command(command: String): TmuxCommandResult = send(listOf(command)).single().await().result
 
     /** Like [command], but throws [TmuxCommandException] if tmux reported an error. */
     suspend fun commandOrThrow(command: String): TmuxCommandResult {
@@ -106,11 +113,19 @@ class TmuxControlClient(private val write: suspend (ByteArray) -> Unit) {
     }
 
     /** Sends several commands without waiting in between and returns their replies in order. */
-    suspend fun commands(commands: List<String>): List<TmuxCommandResult> {
-        val replies = sendMutex.withLock {
+    suspend fun commands(commands: List<String>): List<TmuxCommandResult> = send(commands).map { it.await().result }
+
+    /**
+     * Writes [commands] in order and returns once they are written, without waiting
+     * for tmux. Commands sent by later calls follow them on the wire.
+     */
+    suspend fun send(commands: List<String>): List<Deferred<TmuxReply>> {
+        commands.forEach { command ->
+            require('\n' !in command && '\r' !in command) { "tmux commands must be a single line" }
+        }
+        return sendMutex.withLock {
             commands.map { command ->
-                require('\n' !in command && '\r' !in command) { "tmux commands must be a single line" }
-                val reply = CompletableDeferred<TmuxCommandResult>()
+                val reply = CompletableDeferred<TmuxReply>()
                 synchronized(lock) {
                     if (exited.isCompleted) throw TmuxControlClosedException("tmux control mode has ended")
                     pending.addLast(Pending(command, reply))
@@ -119,7 +134,6 @@ class TmuxControlClient(private val write: suspend (ByteArray) -> Unit) {
                 reply
             }
         }
-        return replies.map { it.await() }
     }
 
     /** Detaches this client; tmux answers with `%exit`. */

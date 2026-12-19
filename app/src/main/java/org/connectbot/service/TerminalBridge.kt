@@ -73,7 +73,10 @@ import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
 import org.connectbot.terminal.UrlScanScope
+import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxWindowTransport
 import org.connectbot.transport.AbsTransport
+import org.connectbot.transport.TmuxControlSsh
 import org.connectbot.transport.TransportFactory
 import org.connectbot.util.HostConstants
 import org.connectbot.util.PreferenceConstants
@@ -473,14 +476,29 @@ class TerminalBridge {
     private val disconnectListeners = CopyOnWriteArrayList<BridgeDisconnectedListener>()
 
     /**
+     * The bridge of the connection whose tmux window this bridge shows, or null if this
+     * bridge has a connection of its own. Window bridges are not known to [TerminalManager];
+     * bells and unread output count for this host bridge instead.
+     */
+    val tmuxHostBridge: TerminalBridge?
+
+    private val _tmuxSession = MutableStateFlow<TmuxControlSession?>(null)
+
+    /** The tmux session attached in control mode on this connection, with one bridge per window. */
+    val tmuxSession: StateFlow<TmuxControlSession?> = _tmuxSession.asStateFlow()
+
+    @Volatile private var closingTmuxWindow = false
+
+    /**
      * Create new terminal bridge with following parameters. We will immediately
      * launch thread to start SSH connection and handle any hostkey verification
      * and password authentication.
      */
-    constructor(manager: TerminalManager, host: Host, dispatchers: CoroutineDispatchers) {
+    constructor(manager: TerminalManager, host: Host, dispatchers: CoroutineDispatchers, tmuxHostBridge: TerminalBridge? = null) {
         this.manager = manager
         this.host = host
         this.dispatchers = dispatchers
+        this.tmuxHostBridge = tmuxHostBridge
         scope = CoroutineScope(SupervisorJob() + dispatchers.default)
 
         // Load profile for this host (always returns a profile, defaulting to Default profile)
@@ -543,7 +561,7 @@ class TerminalBridge {
                 enqueueTransportOperation(TransportOperation.WriteData(data, keyboard = true), semanticInputConnection)
             },
             onBell = {
-                manager.onBell(this)
+                manager.onBell(tmuxHostBridge ?: this)
             },
             onResize = {
                 _terminalDimensions.value = it
@@ -787,11 +805,33 @@ class TerminalBridge {
      * Spawn thread to open connection and start login process.
      */
     fun startConnection() {
-        val newTransport = TransportFactory.getTransport(host.protocol)
+        // A tmux window has no connection of its own; only its host bridge reconnects.
+        if (tmuxHostBridge != null) {
+            Timber.w("Ignoring connection request for a tmux window of ${host.nickname}")
+            return
+        }
+        val newTransport = TransportFactory.getTransport(host)
         if (newTransport == null) {
             Timber.w("No transport found for ${host.protocol}")
             return
         }
+        startConnection(newTransport)
+    }
+
+    /** Creates the bridge for one window of [tmuxSession] and connects it to [transport]. */
+    internal fun createTmuxWindowBridge(transport: TmuxWindowTransport): TerminalBridge = TerminalBridge(manager, host, dispatchers, tmuxHostBridge = this).also {
+        it.startConnection(transport)
+    }
+
+    internal fun setTmuxSession(session: TmuxControlSession) {
+        _tmuxSession.value = session
+    }
+
+    internal fun clearTmuxSession(session: TmuxControlSession) {
+        _tmuxSession.compareAndSet(session, null)
+    }
+
+    private fun startConnection(newTransport: AbsTransport) {
         synchronized(this) { endNetworkGracePeriod() }
         invalidateConfiguredInput()
         connectionJob?.cancel()
@@ -822,7 +862,9 @@ class TerminalBridge {
             )
         }
 
-        outputLine(manager.res.getString(R.string.terminal_connecting, host.hostname, host.port, host.protocol))
+        if (tmuxHostBridge == null) {
+            outputLine(manager.res.getString(R.string.terminal_connecting, host.hostname, host.port, host.protocol))
+        }
 
         connectionJob = scope.launch(dispatchers.io) {
             try {
@@ -878,6 +920,7 @@ class TerminalBridge {
     /** Track output that arrives offscreen, including late data after a disconnect. */
     fun onOutputReceived() {
         if (sessionAttention.onOutput()) manager.notifyBridgeStateChanged()
+        tmuxHostBridge?.onOutputReceived()
     }
 
     /**
@@ -1115,7 +1158,9 @@ class TerminalBridge {
                         relayTransport = t
                         relayJob = scope.launch {
                             previousJob?.join()
-                            startAutomation()
+                            // Automation belongs to the connection, not to each tmux window, and
+                            // does not run on tmux control mode connections at all.
+                            if (tmuxHostBridge == null && t !is TmuxControlSsh) startAutomation()
                             newRelay.start()
                         }
                     }
@@ -1170,7 +1215,19 @@ class TerminalBridge {
      * IO_ERROR already marked disconnected.
      */
     fun dispatchDisconnect(reason: DisconnectReason) {
+        // Disconnecting from a tmux window detaches the whole connection.
+        if (tmuxHostBridge != null && reason == DisconnectReason.USER_REQUESTED && !closingTmuxWindow) {
+            tmuxHostBridge.dispatchDisconnect(reason)
+            return
+        }
         dispatchDisconnect(reason, expectedGraceJob = null)
+    }
+
+    /** Ends this tmux window bridge because its window closed or control mode ended. */
+    internal fun closeTmuxWindow() {
+        check(tmuxHostBridge != null) { "Not a tmux window bridge" }
+        closingTmuxWindow = true
+        dispatchDisconnect(DisconnectReason.SESSION_EXIT, expectedGraceJob = null)
     }
 
     private fun dispatchDisconnect(reason: DisconnectReason, expectedGraceJob: Job?) {
@@ -1195,7 +1252,8 @@ class TerminalBridge {
         invalidateConfiguredInput()
         cancelAutomation()
         sessionAttention.onEnded(reason)
-        manager.onSessionEnded(this, reason)
+        // A tmux window has no notification of its own; the host bridge reports the connection.
+        if (tmuxHostBridge == null) manager.onSessionEnded(this, reason)
 
         // Cancel any pending prompts
         promptManager.cancelPrompt()
@@ -1203,14 +1261,18 @@ class TerminalBridge {
         connectionJob?.cancel()
         transport?.let { closeTransportAsync(it) }
 
-        when (
+        val action = if (tmuxHostBridge != null) {
+            // Window bridges never reconnect on their own; the host bridge owns the connection.
+            DisconnectAction.CloseImmediately
+        } else {
             DisconnectPolicy.decide(
                 reason,
                 host.quickDisconnect,
                 host.stayConnected,
                 sessionAttention.snapshot().unreadOutput,
             )
-        ) {
+        }
+        when (action) {
             is DisconnectAction.CloseImmediately -> {
                 sessionAttention.onOutputDiscarded()
                 awaitingClose = true

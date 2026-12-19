@@ -912,6 +912,26 @@
 	<string name="terminal_pty_rejected">The SSH server rejected the terminal request.</string>
 	<!-- Terminal diagnostic when the SSH server rejects starting an interactive shell. -->
 	<string name="terminal_shell_rejected">The SSH server rejected the shell request.</string>
+	<!-- Terminal line shown when a host uses tmux control mode but it cannot start; %1$s is one of the terminal_tmux_reason_* texts. The connection continues with a normal shell. -->
+	<string name="terminal_tmux_fallback">tmux control mode could not start: %1$s. Opening a normal shell instead.</string>
+	<!-- Reason in terminal_tmux_fallback when the host's tmux session name is not allowed; %1$s is the name. -->
+	<string name="terminal_tmux_reason_invalid_name">the session name “%1$s” is not valid</string>
+	<!-- Reason in terminal_tmux_fallback when the SSH server does not open a channel for tmux. -->
+	<string name="terminal_tmux_reason_session_failed">the server did not open a session</string>
+	<!-- Reason in terminal_tmux_fallback when the SSH server rejects the terminal request for tmux. -->
+	<string name="terminal_tmux_reason_pty_rejected">the server rejected the terminal request</string>
+	<!-- Reason in terminal_tmux_fallback when the SSH server refuses to run the tmux command. -->
+	<string name="terminal_tmux_reason_exec_rejected">the server refused to run tmux</string>
+	<!-- Reason in terminal_tmux_fallback when tmux exited before it started control mode, for example because tmux is not installed. -->
+	<string name="terminal_tmux_reason_ended">tmux exited before control mode started</string>
+	<!-- Reason in terminal_tmux_fallback like terminal_tmux_reason_ended; %1$s is the last line the server printed, such as "command not found". -->
+	<string name="terminal_tmux_reason_ended_output">tmux exited before control mode started (%1$s)</string>
+	<!-- Reason in terminal_tmux_fallback when tmux did not start control mode in time; %1$d is the number of seconds waited. -->
+	<string name="terminal_tmux_reason_timeout">tmux did not start control mode within %1$d seconds</string>
+	<!-- Reason in terminal_tmux_fallback for an unexpected error; %1$s is the error message. -->
+	<string name="terminal_tmux_reason_error">error: %1$s</string>
+	<!-- Terminal line shown when the connection attached to a tmux session in control mode; %1$s is the tmux session name. -->
+	<string name="terminal_tmux_attached">Attached to tmux session “%1$s” in control mode.</string>
 	<!-- Message shown in terminal when shell session is not started because user disabled it in host settings -->
 	<string name="terminal_no_session">"Session will not be started due to host preference."</string>
 	<!-- Message shown in terminal when a port forward is enabled. Parameter is the port forward description. -->

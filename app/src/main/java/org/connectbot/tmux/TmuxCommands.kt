@@ -25,11 +25,26 @@ object TmuxCommands {
     /** Output fields of [listWindows], separated by tabs. */
     const val WINDOW_FORMAT = "#{window_id}\t#{window_index}\t#{window_active}\t#{window_layout}\t#{window_visible_layout}\t#{window_name}"
 
-    /** Output fields of [paneState], separated by tabs. */
+    /**
+     * Output fields of [paneState], separated by tabs. tmux 3.6 has no format for
+     * bracketed paste mode, so that mode cannot be read back.
+     */
     const val PANE_STATE_FORMAT = "#{pane_id}\t#{window_id}\t#{pane_active}\t#{pane_width}\t#{pane_height}\t" +
         "#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{alternate_on}\t#{alternate_saved_x}\t#{alternate_saved_y}\t" +
         "#{scroll_region_upper}\t#{scroll_region_lower}\t#{insert_flag}\t#{keypad_cursor_flag}\t#{keypad_flag}\t" +
-        "#{wrap_flag}\t#{bracket_paste_flag}\t#{mouse_any_flag}\t#{mouse_sgr_flag}\t#{pane_in_mode}"
+        "#{wrap_flag}\t#{mouse_any_flag}\t#{mouse_sgr_flag}\t#{pane_in_mode}"
+
+    /** Session name used when a host does not set one. */
+    const val DEFAULT_SESSION_NAME = "main"
+
+    private const val MAX_SESSION_NAME_LENGTH = 64
+
+    /**
+     * Whether [name] can be used as a session name. tmux targets treat `:` and `.`
+     * as separators, so only letters, digits, `_` and `-` are allowed.
+     */
+    fun isValidSessionName(name: String): Boolean = name.length in 1..MAX_SESSION_NAME_LENGTH &&
+        name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }
 
     /** Quotes [arg] for the tmux command parser; nothing inside single quotes is special. */
     fun quote(arg: String): String {
@@ -112,6 +127,12 @@ object TmuxCommands {
         append("new-window")
         if (name != null) append(" -n ").append(quote(literalFormat(name)))
     }
+
+    /**
+     * Creates a window without making it the session's current window, so other
+     * clients of the session stay where they are, and prints its window ID.
+     */
+    fun newBackgroundWindow() = "new-window -d -P -F ${quote("#{window_id}")}"
 
     fun killWindow(window: TmuxWindowId) = "kill-window -t $window"
 

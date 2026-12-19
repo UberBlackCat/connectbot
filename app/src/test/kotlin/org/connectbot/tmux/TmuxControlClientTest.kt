@@ -94,4 +94,34 @@ class TmuxControlClientTest {
             kotlinx.coroutines.runBlocking { client.command("a\nb") }
         }
     }
+
+    @Test
+    fun replyTellsHowManyNotificationsPrecededIt() = runTest {
+        server("\u001bP1000p%begin 1 1 0\r\n%end 1 1 0\r\n%window-add @0\r\n")
+        val replies = async { client.send(listOf("a", "b")) }
+        yield()
+        server("%output %0 x\r\n%begin 1 2 1\r\n%end 1 2 1\r\n%output %0 y\r\n%begin 1 3 1\r\n%end 1 3 1\r\n")
+        val (first, second) = replies.await().map { it.await() }
+        assertEquals(2L, first.notificationsBefore)
+        assertEquals(3L, second.notificationsBefore)
+    }
+
+    @Test
+    fun sendReturnsBeforeTmuxAnswers() = runTest {
+        server("\u001bP1000p")
+        val replies = client.send(listOf("send-keys -H -t %0 61"))
+        assertEquals(listOf("send-keys -H -t %0 61\n"), sent)
+        assertFalse(replies.single().isCompleted)
+    }
+
+    @Test
+    fun exitFromTmuxIsToldApartFromAClosedStream() = runTest {
+        server("\u001bP1000p")
+        client.close("ssh channel closed")
+        assertFalse(client.exitReceived)
+
+        val other = TmuxControlClient { }
+        other.feed("\u001bP1000p%exit\r\n".encodeToByteArray())
+        assertTrue(other.exitReceived)
+    }
 }

@@ -18,6 +18,7 @@
 package org.connectbot.tmux
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -60,5 +61,28 @@ class TmuxCommandsTest {
     fun attachCommandQuotesSessionForTheShell() {
         assertEquals("tmux -CC new-session -A -s 'main'", TmuxCommands.attachCommand("main"))
         assertEquals("tmux -CC new-session -A -s 'it'\\''s'", TmuxCommands.attachCommand("it's"))
+    }
+
+    @Test
+    fun sessionNamesAreLimitedToSafeTargetCharacters() {
+        for (name in listOf("main", "a", "work-2", "my_session", "A".repeat(64))) {
+            assertTrue(name, TmuxCommands.isValidSessionName(name))
+        }
+        // `:` and `.` separate tmux targets; quotes, spaces and `$` would need shell care.
+        for (name in listOf("", "a:b", "a.b", "a b", "it's", "\$HOME", "ü", "A".repeat(65), "a\nb")) {
+            assertFalse(name, TmuxCommands.isValidSessionName(name))
+        }
+        assertTrue(TmuxCommands.isValidSessionName(TmuxCommands.DEFAULT_SESSION_NAME))
+    }
+
+    @Test
+    fun newWindowStaysInTheBackgroundAndPrintsItsId() {
+        assertEquals("new-window -d -P -F '#{window_id}'", TmuxCommands.newBackgroundWindow())
+    }
+
+    @Test
+    fun paneStateAsksOnlyForFormatsTmux36Knows() {
+        assertFalse(TmuxCommands.PANE_STATE_FORMAT.contains("bracket"))
+        assertEquals(20, TmuxCommands.PANE_STATE_FORMAT.split('\t').size)
     }
 }
