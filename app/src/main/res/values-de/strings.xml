@@ -1205,4 +1205,28 @@
   <string name="connection_info_pq" tools:machine_translated="true">Post-Quanten</string>
   <string name="connection_info_classical" tools:machine_translated="true">Klassisch</string>
   <string name="keyboard_macro_actions" tools:machine_translated="true">Makroaktionen</string>
+  <string name="terminal_connecting_via_tailscale">Verbindung zu %s über Tailscale</string>
+  <string name="pref_tailscale_title">Tailscale</string>
+  <string name="pref_tailscale_summary">Hosts im Tailnet ohne die Tailscale-VPN-App erreichen</string>
+  <string name="tailscale_enable">Tailscale verwenden</string>
+  <string name="tailscale_enable_summary">ConnectBot wird ein eigenes Gerät in deinem Tailnet. Nur SSH-Verbindungen zu Tailnet-Hosts laufen darüber, der Rest des Telefons bleibt unberührt.</string>
+  <string name="tailscale_hostname">Gerätename</string>
+  <string name="tailscale_auth_key">Auth-Key (optional)</string>
+  <string name="tailscale_auth_key_hint">Leer lassen, um dich im Browser anzumelden.</string>
+  <string name="tailscale_state_unavailable">Auf diesem Gerät nicht verfügbar</string>
+  <string name="tailscale_state_stopped">Aus</string>
+  <string name="tailscale_state_starting">Verbinde …</string>
+  <string name="tailscale_state_needs_login">Anmeldung nötig</string>
+  <string name="tailscale_state_needs_machine_auth">Wartet auf Freigabe durch einen Tailnet-Admin</string>
+  <string name="tailscale_state_running">Verbunden</string>
+  <string name="tailscale_status">Status</string>
+  <string name="tailscale_login">Im Browser anmelden</string>
+  <string name="tailscale_logout">Abmelden und Gerät entfernen</string>
+  <string name="tailscale_logout_confirm">Dieses Gerät aus dem Tailnet entfernen? Eine neue Anmeldung legt ein neues Gerät an.</string>
+  <string name="tailscale_self">Dieses Gerät</string>
+  <string name="tailscale_tailnet">Tailnet</string>
+  <string name="tailscale_peers">Geräte im Tailnet</string>
+  <string name="tailscale_peer_offline">offline</string>
+  <string name="tailscale_error">Fehler: %s</string>
+  <string name="tailscale_hint_hosts">Hosts mit Tailnet-Adresse (100.x.y.z), MagicDNS-Name oder einem Gerätenamen aus der Liste unten werden über Tailscale verbunden.</string>
 </resources>

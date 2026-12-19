@@ -90,6 +90,8 @@ import org.connectbot.sshlib.transport.IpVersion
 import org.connectbot.sshlib.transport.KtorTcpTransport
 import org.connectbot.sshlib.transport.Transport
 import org.connectbot.sshlib.transport.TransportFactory
+import org.connectbot.tailscale.TailscaleManager
+import org.connectbot.tailscale.TailscaleTransport
 import org.connectbot.util.CryptoProviderState
 import org.connectbot.util.HostConstants
 import org.connectbot.util.PubkeyConstants
@@ -1021,7 +1023,7 @@ open class SSH : AbsTransport {
 
         val crypto = jumpHost.crypto.effectivePolicy(globalCrypto)
         val policy = resolveCryptoPolicy(jumpHost, dispatchers, crypto) ?: return null
-        val directTransport = if (jumpTransportFactory == null) LocalEndpointTransportFactory(jumpHost) else null
+        val directTransport = if (jumpTransportFactory == null) directTransportFactory(jumpHost) else null
         val config = SshClientConfig {
             // Interactive host-key approval and slow servers must not have a fixed deadline.
             handshakeTimeoutMs = 0L
@@ -1247,7 +1249,7 @@ open class SSH : AbsTransport {
             return
         }
         val verifier = ConnectBotHostKeyVerifier(currentHost)
-        val directTransport = if (transportFactory == null) LocalEndpointTransportFactory(currentHost) else null
+        val directTransport = if (transportFactory == null) directTransportFactory(currentHost) else null
         val config = SshClientConfig {
             // Interactive host-key approval and slow servers must not have a fixed deadline.
             handshakeTimeoutMs = 0L
@@ -1873,7 +1875,11 @@ open class SSH : AbsTransport {
         null -> manager?.res?.getString(R.string.terminal_connection_failed).orEmpty()
     }
 
-    private class LocalEndpointTransportFactory(host: Host) : TransportFactory {
+    private class LocalEndpointTransportFactory(
+        host: Host,
+        private val tailscale: TailscaleManager? = null,
+        private val onTailscaleRoute: () -> Unit = {},
+    ) : TransportFactory {
         private val hostname = host.hostname
         private val port = host.port
         private val ipVersion = parseIpVersion(host.ipVersion, hostname)
@@ -1886,11 +1892,23 @@ open class SSH : AbsTransport {
         var localAddress: String? = null
             private set
 
-        override suspend fun create(): Transport = KtorTcpTransport(hostname, port, ipVersion).apply {
-            connect()
-            val endpoint = getLocalAddress()
-            localAddress = endpoint?.address?.hostAddress ?: endpoint?.hostString
+        override suspend fun create(): Transport {
+            if (tailscale?.shouldRoute(hostname) == true) {
+                onTailscaleRoute()
+                return tailscale.openTransport(hostname, port).also { transport ->
+                    localAddress = (transport as? TailscaleTransport)?.localAddress?.address?.hostAddress
+                }
+            }
+            return KtorTcpTransport(hostname, port, ipVersion).apply {
+                connect()
+                val endpoint = getLocalAddress()
+                localAddress = endpoint?.address?.hostAddress ?: endpoint?.hostString
+            }
         }
+    }
+
+    private fun directTransportFactory(host: Host) = LocalEndpointTransportFactory(host, manager?.tailscaleManager) {
+        bridge?.outputLine(manager?.res?.getString(R.string.terminal_connecting_via_tailscale, host.hostname))
     }
 
     /**

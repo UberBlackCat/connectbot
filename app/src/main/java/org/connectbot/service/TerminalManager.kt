@@ -163,6 +163,10 @@ class TerminalManager :
     @Inject
     internal lateinit var securePasswordStorage: org.connectbot.util.SecurePasswordStorage
 
+    // Nullable so tests with a bare TerminalManager keep direct TCP.
+    @set:Inject
+    internal var tailscaleManager: org.connectbot.tailscale.TailscaleManager? = null
+
     private val binder: IBinder = TerminalBinder()
 
     internal lateinit var connectivityMonitor: ConnectivityMonitor

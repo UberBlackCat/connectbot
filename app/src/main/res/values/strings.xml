@@ -2691,4 +2691,52 @@
 	<string name="pref_terminal_accessibility_controls_title">Show terminal accessibility controls</string>
 	<!-- Description of the switch. Output means text printed in a terminal session. -->
 	<string name="pref_terminal_accessibility_controls_summary">Show buttons below the terminal to review output, search, and compose commands.</string>
+	<!-- Terminal output line when an SSH connection goes through the embedded Tailscale node. %s is the host name. -->
+	<string name="terminal_connecting_via_tailscale">Connecting to %s through Tailscale</string>
+	<!-- Settings entry and screen title for the embedded Tailscale node. Tailscale is a product name. -->
+	<string name="pref_tailscale_title">Tailscale</string>
+	<!-- Summary of the Tailscale settings entry. -->
+	<string name="pref_tailscale_summary">Reach hosts in your tailnet without the Tailscale VPN app</string>
+	<!-- Switch on the Tailscale screen that turns the embedded node on or off. -->
+	<string name="tailscale_enable">Use Tailscale</string>
+	<!-- Explanation below the Tailscale switch. -->
+	<string name="tailscale_enable_summary">ConnectBot joins your tailnet as its own device. Only SSH connections to tailnet hosts use it; the rest of the phone is not affected.</string>
+	<!-- Text field label: the device name ConnectBot uses in the tailnet. -->
+	<string name="tailscale_hostname">Device name</string>
+	<!-- Text field label for an optional Tailscale auth key. -->
+	<string name="tailscale_auth_key">Auth key (optional)</string>
+	<!-- Supporting text below the auth key field. -->
+	<string name="tailscale_auth_key_hint">Leave empty to sign in through the browser.</string>
+	<!-- Tailscale status: the native library is missing for this device's CPU. -->
+	<string name="tailscale_state_unavailable">Not available on this device</string>
+	<!-- Tailscale status: turned off. -->
+	<string name="tailscale_state_stopped">Off</string>
+	<!-- Tailscale status: connecting to the coordination server. -->
+	<string name="tailscale_state_starting">Connecting…</string>
+	<!-- Tailscale status: the device must be signed in. -->
+	<string name="tailscale_state_needs_login">Sign-in required</string>
+	<!-- Tailscale status: a tailnet admin must approve the device. -->
+	<string name="tailscale_state_needs_machine_auth">Waiting for approval by a tailnet admin</string>
+	<!-- Tailscale status: connected to the tailnet. -->
+	<string name="tailscale_state_running">Connected</string>
+	<!-- Label in front of the Tailscale status. -->
+	<string name="tailscale_status">Status</string>
+	<!-- Button that opens the Tailscale sign-in page in the browser. -->
+	<string name="tailscale_login">Sign in in browser</string>
+	<!-- Button that removes ConnectBot's device from the tailnet. -->
+	<string name="tailscale_logout">Log out and remove device</string>
+	<!-- Confirmation text before logging out of Tailscale. -->
+	<string name="tailscale_logout_confirm">Remove this device from the tailnet? Signing in again creates a new device.</string>
+	<!-- Heading for ConnectBot's own tailnet device and addresses. -->
+	<string name="tailscale_self">This device</string>
+	<!-- Label in front of the tailnet name. -->
+	<string name="tailscale_tailnet">Tailnet</string>
+	<!-- Heading of the list of other devices in the tailnet. -->
+	<string name="tailscale_peers">Devices in the tailnet</string>
+	<!-- Marker after a tailnet device that is offline. -->
+	<string name="tailscale_peer_offline">offline</string>
+	<!-- Error message on the Tailscale screen. %s is the error text. -->
+	<string name="tailscale_error">Error: %s</string>
+	<!-- Hint on the Tailscale screen explaining which hosts are routed. -->
+	<string name="tailscale_hint_hosts">Hosts given as a tailnet address (100.x.y.z), a MagicDNS name or a device name from the list below connect through Tailscale.</string>
 </resources>

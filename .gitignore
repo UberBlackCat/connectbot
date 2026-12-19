@@ -30,3 +30,8 @@ build/
 
 # Jenkinsfile-runner
 \.jenkinsfile-runner/
+
+# Tailscale fork build caches
+/.tmp/
+/app/libs/tsbridge*.aar
+/app/libs/tsbridge-sources.jar

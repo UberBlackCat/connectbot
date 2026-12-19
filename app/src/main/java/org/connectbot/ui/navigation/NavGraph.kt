@@ -53,6 +53,7 @@ import org.connectbot.ui.screens.profiles.ProfileListScreen
 import org.connectbot.ui.screens.pubkeyeditor.PubkeyEditorScreen
 import org.connectbot.ui.screens.pubkeylist.PubkeyListScreen
 import org.connectbot.ui.screens.settings.SettingsScreen
+import org.connectbot.ui.screens.tailscale.TailscaleScreen
 import org.connectbot.util.IconStyle
 import timber.log.Timber
 import java.util.UUID
@@ -259,7 +260,12 @@ fun ConnectBotNavHost(
                     highlightItem = highlight,
                     onNavigateToKeyboard = { navController.navigateSafely("keyboard_settings") },
                     onNavigateToProfiles = { navController.navigateSafely(NavDestinations.PROFILES) },
+                    onNavigateToTailscale = { navController.navigateSafely(NavDestinations.TAILSCALE) },
                 )
+            }
+
+            composable(NavDestinations.TAILSCALE) {
+                TailscaleScreen(onNavigateBack = { navController.safePopBackStack() })
             }
 
             composable("keyboard_layout/{layoutId}", arguments = listOf(navArgument("layoutId") { type = NavType.StringType })) { entry ->

@@ -539,6 +539,8 @@ dependencies {
     coreLibraryDesugaring(libs.desugar)
     implementation(libs.json5)
     implementation(libs.sshlib)
+    // Built by tailscale/build-aar.sh (gomobile, tsnet).
+    implementation(files("libs/tsbridge.aar"))
     implementation(libs.yubikit.android)
     implementation(libs.yubikit.piv)
     implementation(libs.termlib)

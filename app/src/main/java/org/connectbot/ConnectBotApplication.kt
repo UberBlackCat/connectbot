@@ -21,6 +21,7 @@ import android.app.Application
 import android.content.Context
 import dagger.hilt.android.HiltAndroidApp
 import org.connectbot.logging.TimberInitializer
+import org.connectbot.tailscale.TailscaleManager
 import org.connectbot.util.SplitCompatLoader
 import javax.inject.Inject
 
@@ -30,6 +31,9 @@ class ConnectBotApplication : Application() {
     @Inject
     lateinit var timberInitializer: TimberInitializer
 
+    @Inject
+    lateinit var tailscaleManager: TailscaleManager
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
         SplitCompatLoader.install(this)
@@ -38,5 +42,6 @@ class ConnectBotApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         timberInitializer.initialize()
+        tailscaleManager.startIfEnabled()
     }
 }

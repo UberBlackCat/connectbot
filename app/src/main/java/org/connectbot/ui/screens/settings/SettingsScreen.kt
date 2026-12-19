@@ -112,6 +112,7 @@ fun SettingsScreen(
     onNavigateToKeyboard: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
     onNavigateToProfiles: () -> Unit = {},
+    onNavigateToTailscale: () -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsState()
     var showCryptoEditor by rememberSaveable { mutableStateOf(highlightItem == "crypto_policy") }
@@ -199,6 +200,7 @@ fun SettingsScreen(
         highlightItem = highlightItem,
         onNavigateToKeyboard = onNavigateToKeyboard,
         onNavigateToProfiles = onNavigateToProfiles,
+        onNavigateToTailscale = onNavigateToTailscale,
         onAuthOnLaunchChange = viewModel::updateAuthOnLaunch,
         onMemkeysChange = viewModel::updateMemkeys,
         onPivSessionIdleChange = viewModel::updatePivSessionIdle,
@@ -300,6 +302,7 @@ fun SettingsScreenContent(
     onPivSessionIdleChange: (String) -> Unit = {},
     onEditGlobalCrypto: () -> Unit = {},
     onNavigateToProfiles: () -> Unit = {},
+    onNavigateToTailscale: () -> Unit = {},
 ) {
     var highlightConnectionAlerts by remember { mutableStateOf(false) }
     val connectionAlertsHighlightColor by animateColorAsState(
@@ -421,6 +424,15 @@ fun SettingsScreenContent(
                 checked = uiState.backupkeys,
                 onCheckedChange = onBackupkeysChange,
             )
+        }
+
+        row(R.string.pref_tailscale_title, R.string.pref_tailscale_summary) { label, description ->
+            ListItem(
+                supportingContent = { Text(description) },
+                trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
+                modifier = Modifier.clickable(onClick = onNavigateToTailscale),
+            ) { Text(label) }
+            HorizontalDivider()
         }
 
         category(R.string.pref_emulation_category)
