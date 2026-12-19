@@ -27,19 +27,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
 import org.connectbot.data.EntityIds
 import org.connectbot.service.AuthBanner
+import org.connectbot.terminal.TerminalUrl
+import org.connectbot.terminal.TerminalUrlSource
 import org.connectbot.ui.components.AuthBannerDialog
 import org.connectbot.ui.components.AuthBannerDialogContent
 import org.connectbot.ui.components.DisconnectAllDialog
@@ -132,7 +138,7 @@ class ComponentDialogsTest {
         composeTestRule.setContent {
             ConnectBotTheme {
                 UrlScanDialog(
-                    urls = listOf(url),
+                    urls = listOf(TerminalUrl(url, TerminalUrlSource.AutoDetected)),
                     onDismiss = { dismissed = true },
                     onUrlClick = { clickedUrl = it },
                 )
@@ -145,6 +151,70 @@ class ComponentDialogsTest {
 
         assertEquals(url, clickedUrl)
         assertTrue(dismissed)
+    }
+
+    @Test
+    fun urlScanDialog_listsNewestFirstOnceWithTheirSource() {
+        composeTestRule.setContent {
+            ConnectBotTheme {
+                UrlScanDialog(
+                    urls = listOf(
+                        TerminalUrl("https://old.example.com/", TerminalUrlSource.AutoDetected),
+                        TerminalUrl("https://new.example.com/", TerminalUrlSource.AutoDetected),
+                        TerminalUrl("https://old.example.com/", TerminalUrlSource.Osc8),
+                    ),
+                    onDismiss = {},
+                    onUrlClick = {},
+                )
+            }
+        }
+
+        composeTestRule.onAllNodesWithText("https://old.example.com/").assertCountEquals(1)
+        val old = composeTestRule.onNodeWithText("https://old.example.com/").fetchSemanticsNode().boundsInRoot.top
+        val new = composeTestRule.onNodeWithText("https://new.example.com/").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("most recent URL is listed first", old < new)
+        val program = composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.url_scan_source_osc8)).fetchSemanticsNode().boundsInRoot.top
+        val detected = composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.url_scan_source_detected)).fetchSemanticsNode().boundsInRoot.top
+        assertTrue("the repeated URL keeps the source of its most recent occurrence", program < detected)
+    }
+
+    @Test
+    fun urlScanDialog_longPressOffersCopyAndShareWithoutOpening() {
+        val url = "https://example.com/path"
+        var opened: String? = null
+        var copied: String? = null
+        var shared: String? = null
+        var dismissals = 0
+        var showDialog by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            ConnectBotTheme {
+                if (showDialog) {
+                    UrlScanDialog(
+                        urls = listOf(TerminalUrl(url, TerminalUrlSource.Osc8)),
+                        onDismiss = {
+                            dismissals++
+                            showDialog = false
+                        },
+                        onUrlClick = { opened = it },
+                        onCopyUrl = { copied = it },
+                        onShareUrl = { shared = it },
+                    )
+                }
+            }
+        }
+
+        composeTestRule.onNodeWithText(url).performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.url_scan_copy_link)).performClick()
+        assertEquals(url, copied)
+        assertEquals(1, dismissals)
+
+        composeTestRule.runOnIdle { showDialog = true }
+        composeTestRule.onNodeWithText(url).performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.url_scan_share_link)).performClick()
+        assertEquals(url, shared)
+        assertEquals(2, dismissals)
+        assertEquals(null, opened)
     }
 
     @Test

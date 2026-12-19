@@ -226,6 +226,7 @@ fun SettingsScreen(
         onTerminalAccessibilityControlsChange = viewModel::updateTerminalAccessibilityControls,
         onPgUpDnGestureChange = viewModel::updatePgUpDnGesture,
         onSwipeSessionsChange = viewModel::updateSwipeSessions,
+        onTapTerminalLinksChange = viewModel::updateTapTerminalLinks,
         onVolumeKeyActionChange = viewModel::updateVolumeKeyAction,
         onKeepAliveChange = viewModel::updateKeepAlive,
         onZmodemChange = viewModel::updateZmodem,
@@ -305,6 +306,7 @@ fun SettingsScreenContent(
     onNavigateToProfiles: () -> Unit = {},
     onCommandNotificationsChange: (Boolean) -> Unit = {},
     onCommandNotificationSecondsChange: (String) -> Unit = {},
+    onTapTerminalLinksChange: (Boolean) -> Unit = {},
 ) {
     var highlightConnectionAlerts by remember { mutableStateOf(false) }
     val connectionAlertsHighlightColor by animateColorAsState(
@@ -624,6 +626,15 @@ fun SettingsScreenContent(
                 summary = description,
                 checked = uiState.swipeSessions,
                 onCheckedChange = onSwipeSessionsChange,
+            )
+        }
+
+        row(R.string.pref_tap_terminal_links_title, R.string.pref_tap_terminal_links_summary) { label, description ->
+            SwitchPreference(
+                title = label,
+                summary = description,
+                checked = uiState.tapTerminalLinks,
+                onCheckedChange = onTapTerminalLinksChange,
             )
         }
 

@@ -45,6 +45,10 @@ object PreferenceConstants {
     const val PG_UPDN_GESTURE: String = "pgupdngesture"
     const val SWIPE_SESSIONS: String = "swipeSessions"
 
+    /** Open plain-text URLs in terminal output on tap; read when a terminal is created. */
+    const val TAP_TERMINAL_LINKS: String = "tapTerminalLinks"
+    const val TAP_TERMINAL_LINKS_DEFAULT: Boolean = true
+
     const val KEYMODE: String = "keymode"
     const val KEY_ALWAYS_VISIBLE: String = "alwaysvisible"
     const val IME_TOGGLE_KEY: String = "imetogglekey"

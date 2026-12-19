@@ -352,21 +352,21 @@ class TerminalBridgeWriteSerializationTest {
                     bridge.startConnection()
                     runBlocking {
                         withTimeout(10000) {
-                            while (!bridge.isSessionOpen || "https://remote.example/" !in bridge.scanForURLs()) delay(20)
+                            while (!bridge.isSessionOpen || "https://remote.example/" !in bridge.scanForURLs().map { it.url }) delay(20)
                         }
                     }
                     bridge.injectString(text + "\n")
                     // Verify echo before Enter releases the peer's final response and EOF.
                     runBlocking {
                         withTimeout(10000) {
-                            while (text !in bridge.scanForURLs()) delay(20)
+                            while (text !in bridge.scanForURLs().map { it.url }) delay(20)
                         }
                     }
                     bridge.keyHandler.sendPressedKey(VTermKey.ENTER)
                     assertArrayEquals(expected, wire.get(10, TimeUnit.SECONDS))
                     runBlocking {
                         withTimeout(10000) {
-                            while (!bridge.disconnected || "https://eof.example/" !in bridge.scanForURLs()) delay(20)
+                            while (!bridge.disconnected || "https://eof.example/" !in bridge.scanForURLs().map { it.url }) delay(20)
                         }
                     }
                     assertEquals(DisconnectReason.REMOTE_EOF, bridge.disconnectReason)

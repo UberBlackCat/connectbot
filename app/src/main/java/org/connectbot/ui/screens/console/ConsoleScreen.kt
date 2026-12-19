@@ -177,6 +177,7 @@ import org.connectbot.terminal.SelectionController
 import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalAccessibilityOptions
 import org.connectbot.terminal.TerminalDimensions
+import org.connectbot.terminal.TerminalUrl
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.LoadingScreen
@@ -858,7 +859,7 @@ fun ConsoleScreen(
             var titleBarJob: Job? = null
         }
     }
-    var scannedUrls by remember { mutableStateOf<List<String>>(emptyList()) }
+    var scannedUrls by remember { mutableStateOf<List<TerminalUrl>>(emptyList()) }
     var selectionController by remember { mutableStateOf<SelectionController?>(null) }
     var composeController by remember { mutableStateOf<ComposeController?>(null) }
     var imeVisible by remember { mutableStateOf(false) }
@@ -1254,6 +1255,7 @@ fun ConsoleScreen(
     val clipboard = LocalClipboard.current
     val lastOutputCopied = stringResource(R.string.console_last_output_copied)
     val failedCommandCopied = stringResource(R.string.console_failed_command_copied)
+    val linkCopied = stringResource(R.string.url_scan_link_copied)
 
     fun copyToClipboard(text: String, confirmation: String) {
         coroutineScope.launch {
@@ -1533,6 +1535,12 @@ fun ConsoleScreen(
                 onDismiss = { showUrlScanDialog = false },
                 onUrlClick = { url ->
                     openUrl(url)
+                },
+                onCopyUrl = { url -> copyToClipboard(url, linkCopied) },
+                onShareUrl = { url ->
+                    UrlUtils.shareUrl(context, url).onFailure {
+                        coroutineScope.launch { snackbarHostState.showSnackbar(noUrlHandlerMessage) }
+                    }
                 },
             )
         }

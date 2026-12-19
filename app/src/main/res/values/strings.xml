@@ -350,6 +350,10 @@
 	<string name="pref_swipe_sessions_title">Swipe between sessions</string>
 	<!-- Summary for the optional swipe-to-switch-sessions preference -->
 	<string name="pref_swipe_sessions_summary">Enable horizontal swiping to switch terminal sessions. Off by default for accessibility.</string>
+	<!-- Settings switch title: whether URLs that appear as plain text in terminal output can be tapped to open them. -->
+	<string name="pref_tap_terminal_links_title">Tap links in terminal output</string>
+	<!-- Summary of the tap-links switch; "links set by programs" are OSC 8 hyperlinks, which stay tappable when the switch is off. A change takes effect for sessions opened after it, not for open ones. -->
+	<string name="pref_tap_terminal_links_summary">Plain-text URLs open on tap. Links set by programs always do. Applies to new sessions.</string>
 
 	<!-- Name for the full screen preference -->
 	<string name="pref_fullscreen_title">"Full screen"</string>
@@ -774,6 +778,18 @@
 	<string name="console_url_no_handler">No app available to open this URL</string>
 	<!-- Error shown in a snackbar when the URL type is not supported -->
 	<string name="console_url_not_supported">This URL type is not supported</string>
+	<!-- Accessibility label of the long-press action on a row of the URL scan list; it opens a menu to copy or share the URL. -->
+	<string name="url_scan_link_options">Link options</string>
+	<!-- Menu item after a long press on a URL in the URL scan list: copies the URL to the clipboard. -->
+	<string name="url_scan_copy_link">Copy link</string>
+	<!-- Menu item after a long press on a URL in the URL scan list: shares the URL with another app. -->
+	<string name="url_scan_share_link">Share link</string>
+	<!-- Snackbar after a URL from the URL scan list was copied to the clipboard. -->
+	<string name="url_scan_link_copied">Link copied</string>
+	<!-- Small text under a URL in the URL scan list: the program running in the terminal marked this text as a link (OSC 8 hyperlink). -->
+	<string name="url_scan_source_osc8">Link set by the program</string>
+	<!-- Small text under a URL in the URL scan list: ConnectBot recognized this URL in plain terminal text. -->
+	<string name="url_scan_source_detected">Found in text</string>
 	<!-- Dialog title for an SSH authentication banner sent by a server. Parameter is the host or jump host name. -->
 	<string name="auth_banner_title">Authentication message from %1$s</string>
 

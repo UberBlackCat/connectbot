@@ -91,6 +91,7 @@ data class SettingsUiState(
     val showTerminalAccessibilityControls: Boolean = false,
     val pgupdngesture: Boolean = false,
     val swipeSessions: Boolean = false,
+    val tapTerminalLinks: Boolean = PreferenceConstants.TAP_TERMINAL_LINKS_DEFAULT,
     val volumeUpAction: VolumeKeyAction = VolumeButton.UP.fontSizeAction,
     val volumeDownAction: VolumeKeyAction = VolumeButton.DOWN.fontSizeAction,
     val keepalive: Boolean = true,
@@ -244,6 +245,7 @@ class SettingsViewModel @Inject constructor(
             showTerminalAccessibilityControls = prefs.getBoolean(PreferenceConstants.SHOW_TERMINAL_ACCESSIBILITY_CONTROLS, false),
             pgupdngesture = prefs.getBoolean(PreferenceConstants.PG_UPDN_GESTURE, false),
             swipeSessions = prefs.getBoolean(PreferenceConstants.SWIPE_SESSIONS, false),
+            tapTerminalLinks = prefs.getBoolean(PreferenceConstants.TAP_TERMINAL_LINKS, PreferenceConstants.TAP_TERMINAL_LINKS_DEFAULT),
             volumeUpAction = prefs.volumeKeyAction(VolumeButton.UP),
             volumeDownAction = prefs.volumeKeyAction(VolumeButton.DOWN),
             keepalive = prefs.getBoolean(PreferenceConstants.KEEP_ALIVE, true),
@@ -426,6 +428,10 @@ class SettingsViewModel @Inject constructor(
 
     fun updateSwipeSessions(value: Boolean) {
         updateBooleanPref(PreferenceConstants.SWIPE_SESSIONS, value) { copy(swipeSessions = value) }
+    }
+
+    fun updateTapTerminalLinks(value: Boolean) {
+        updateBooleanPref(PreferenceConstants.TAP_TERMINAL_LINKS, value) { copy(tapTerminalLinks = value) }
     }
 
     fun updateVolumeKeyAction(button: VolumeButton, action: VolumeKeyAction) {

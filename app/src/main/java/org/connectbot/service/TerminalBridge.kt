@@ -74,6 +74,7 @@ import org.connectbot.terminal.ProgressState
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
+import org.connectbot.terminal.TerminalUrl
 import org.connectbot.terminal.UrlScanScope
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxWindowTransport
@@ -612,6 +613,8 @@ class TerminalBridge {
                 Timber.d("OSC 9;4 progress: state=$state, progress=$progress")
                 _progressState.value = ProgressInfo(state, progress)
             },
+            // Fixed for the emulator's lifetime: a changed setting applies to new terminals.
+            autoDetectUrls = manager.prefs.getBoolean(PreferenceConstants.TAP_TERMINAL_LINKS, PreferenceConstants.TAP_TERMINAL_LINKS_DEFAULT),
         )
 
         _terminalDimensions.value = terminalEmulator.dimensions
@@ -1549,7 +1552,8 @@ class TerminalBridge {
     val isConnecting: Boolean
         get() = connecting
 
-    fun scanForURLs(): List<String> = terminalEmulator.getUrls(UrlScanScope.CurrentView).map { it.url }
+    /** URLs in the current view, oldest first, as the terminal reports them. */
+    fun scanForURLs(): List<TerminalUrl> = terminalEmulator.getUrls(UrlScanScope.CurrentView)
 
     fun enqueueAuthBanner(sourceName: String, message: String, urls: List<String>, languageTag: String?) = authBannerQueue.enqueue(sourceName, message, urls, languageTag)
 

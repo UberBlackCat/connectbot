@@ -101,4 +101,21 @@ object UrlUtils {
             context.startActivity(intent)
         }
     }
+
+    /**
+     * Offers [url] as plain text to other apps through the system share sheet.
+     * Nothing is opened, so no scheme is checked.
+     *
+     * @return A Result indicating success or failure (e.g., ActivityNotFoundException).
+     */
+    fun shareUrl(context: Context, url: String): Result<Unit> = runCatching {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        val chooser = Intent.createChooser(send, null).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
 }

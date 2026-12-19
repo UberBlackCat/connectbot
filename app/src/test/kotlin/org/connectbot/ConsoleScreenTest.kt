@@ -17,7 +17,9 @@
 
 package org.connectbot
 
+import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ActivityInfo.SCREEN_ORIENTATION_BEHIND
 import android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
 import android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -88,6 +90,8 @@ import org.connectbot.terminal.ProgressState
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.terminal.TerminalEmulatorFactory
+import org.connectbot.terminal.TerminalUrl
+import org.connectbot.terminal.TerminalUrlSource
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
 import org.connectbot.tmux.TmuxWindow
@@ -109,6 +113,7 @@ import org.connectbot.util.TerminalFontWeight
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Ignore
@@ -117,6 +122,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
+import org.robolectric.Shadows.shadowOf
 import java.util.UUID
 import javax.inject.Inject
 
@@ -1057,8 +1063,7 @@ class ConsoleScreenTest {
         composeTestRule.onNodeWithText(context.getString(R.string.button_close)).performClick()
         composeTestRule.onNodeWithText("server.example").assertDoesNotExist()
     }
-    private fun terminalPageBridge(host: Host): TerminalBridge {
-        val emulator = TerminalEmulatorFactory.create()
+    private fun terminalPageBridge(host: Host, emulator: TerminalEmulator = TerminalEmulatorFactory.create()): TerminalBridge {
         val bridge = mockTerminalBridge()
         `when`(bridge.host).thenReturn(host)
         `when`(bridge.isSessionOpen).thenReturn(true)
@@ -1208,8 +1213,14 @@ class ConsoleScreenTest {
         composeTestRule.onNodeWithText("1: vim").assertIsDisplayed()
     }
 
-    private fun showPlainConsole(shell: (TerminalBridge) -> ConsoleShellState?, lastOutput: String?): ConsoleViewModel {
-        val bridge = terminalPageBridge(Host(id = UUID(0, 1), nickname = "plain host"))
+    private fun showPlainConsole(
+        shell: (TerminalBridge) -> ConsoleShellState?,
+        lastOutput: String?,
+        emulator: TerminalEmulator = TerminalEmulatorFactory.create(),
+        urls: List<TerminalUrl> = emptyList(),
+    ): ConsoleViewModel {
+        val bridge = terminalPageBridge(Host(id = UUID(0, 1), nickname = "plain host"), emulator)
+        `when`(bridge.scanForURLs()).thenReturn(urls)
         val viewModel = mock(ConsoleViewModel::class.java)
         `when`(viewModel.uiState).thenReturn(MutableStateFlow(ConsoleUiState(bridges = listOf(bridge), isLoading = false, shell = shell(bridge))))
         `when`(viewModel.networkStatusMessages).thenReturn(MutableSharedFlow())
@@ -1273,5 +1284,54 @@ class ConsoleScreenTest {
         assertEquals("make test", clipboardText())
         // Copied only: nothing is typed into the terminal.
         org.mockito.Mockito.verify(bridge!!, org.mockito.Mockito.never()).injectString(org.mockito.ArgumentMatchers.anyString())
+    }
+
+    private fun startedActivity(): Intent? = shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
+
+    private fun openUrlScan(urls: List<TerminalUrl>) {
+        showPlainConsole(shell = { null }, lastOutput = null, urls = urls)
+        openOverflowMenu()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_menu_urlscan)).performClick()
+    }
+
+    @Test
+    fun urlScanTapOpensTheUrl() {
+        openUrlScan(listOf(TerminalUrl("https://example.com/a", TerminalUrlSource.AutoDetected)))
+
+        composeTestRule.onNodeWithText("https://example.com/a").performClick()
+        composeTestRule.waitForIdle()
+
+        val intent = startedActivity()
+        assertEquals(Intent.ACTION_VIEW, intent?.action)
+        assertEquals("https://example.com/a", intent?.dataString)
+    }
+
+    @Test
+    fun urlScanLongPressCopiesTheLinkAndConfirms() {
+        openUrlScan(listOf(TerminalUrl("https://example.com/copy", TerminalUrlSource.Osc8)))
+
+        composeTestRule.onNodeWithText("https://example.com/copy").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.url_scan_copy_link)).performClick()
+
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.url_scan_link_copied)).assertIsDisplayed()
+        assertEquals("https://example.com/copy", clipboardText())
+        assertNull("copying opens nothing", startedActivity())
+    }
+
+    @Test
+    fun urlScanLongPressSharesTheLinkThroughTheChooser() {
+        openUrlScan(listOf(TerminalUrl("https://example.com/share", TerminalUrlSource.AutoDetected)))
+
+        composeTestRule.onNodeWithText("https://example.com/share").performTouchInput { longClick() }
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.url_scan_share_link)).performClick()
+        composeTestRule.waitForIdle()
+
+        val chooser = startedActivity()
+        assertEquals(Intent.ACTION_CHOOSER, chooser?.action)
+        @Suppress("DEPRECATION")
+        val send = chooser?.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+        assertEquals(Intent.ACTION_SEND, send?.action)
+        assertEquals("text/plain", send?.type)
+        assertEquals("https://example.com/share", send?.getStringExtra(Intent.EXTRA_TEXT))
     }
 }
