@@ -125,6 +125,8 @@ class ShellIntegrationBridgeTest {
         client.feedLines("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
         session.start()
         runCurrent()
+        // Flow control, which the engine sets first.
+        client.reply()
         client.reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
         client.reply(PANE)
         // Per window: saved main screen (none), history and screen, pane state.

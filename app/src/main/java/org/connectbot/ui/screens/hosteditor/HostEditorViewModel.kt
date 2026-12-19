@@ -46,6 +46,7 @@ import org.connectbot.data.entity.TelnetEchoMode
 import org.connectbot.data.entity.TelnetNegotiationMode
 import org.connectbot.data.entity.TelnetNewlinePolicy
 import org.connectbot.data.entity.TelnetNonBinaryPolicy
+import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.connectbot.data.keyboard.KeyboardDraft
 import org.connectbot.data.keyboard.KeyboardMacro
 import org.connectbot.data.keyboard.KeyboardRepository
@@ -90,6 +91,7 @@ data class HostEditorUiState(
     val quickDisconnect: Boolean = false,
     val tmuxControlMode: Boolean = false,
     val tmuxSessionName: String = TmuxCommands.DEFAULT_SESSION_NAME,
+    val tmuxBackgroundWindows: TmuxBackgroundWindows = TmuxBackgroundWindows.LIVE,
     val automationCount: Int = 0,
     val jumpHostId: UUID? = null,
     val availableJumpHosts: List<Host> = emptyList(),
@@ -256,6 +258,7 @@ class HostEditorViewModel @Inject constructor(
                             quickDisconnect = host.quickDisconnect,
                             tmuxControlMode = host.tmuxControlMode,
                             tmuxSessionName = host.tmuxSessionName,
+                            tmuxBackgroundWindows = host.tmuxBackgroundWindows,
                             jumpHostId = host.jumpHostId,
                             ipVersion = host.ipVersion,
                             telnetEchoMode = host.telnetEchoMode,
@@ -450,6 +453,10 @@ class HostEditorViewModel @Inject constructor(
         _uiState.update { it.copy(tmuxSessionName = value, hasUnsavedChanges = true) }
     }
 
+    fun updateTmuxBackgroundWindows(value: TmuxBackgroundWindows) {
+        _uiState.update { it.copy(tmuxBackgroundWindows = value, hasUnsavedChanges = true) }
+    }
+
     fun updateJumpHostId(value: UUID?) {
         _uiState.update { it.copy(jumpHostId = value, hasUnsavedChanges = true) }
     }
@@ -561,6 +568,7 @@ class HostEditorViewModel @Inject constructor(
                 tmuxSessionName = state.tmuxSessionName.takeIf { state.isTmuxSessionNameValid }
                     ?: existingHost?.tmuxSessionName
                     ?: TmuxCommands.DEFAULT_SESSION_NAME,
+                tmuxBackgroundWindows = state.tmuxBackgroundWindows,
             )
 
             val savedHost = withContext(dispatchers.io) {

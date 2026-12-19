@@ -31,6 +31,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.connectbot.data.entity.Host
 import org.connectbot.data.entity.Profile
+import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.DisconnectReason
 import org.connectbot.service.TerminalBridge
@@ -69,7 +70,14 @@ class TmuxControlSessionTest {
     private val engineScope = CoroutineScope(SupervisorJob() + io)
 
     private val sent = mutableListOf<String>()
-    private val client = TmuxControlClient { sent += it.decodeToString().removeSuffix("\n") }
+
+    /** Every write to tmux, each a list of the command lines in it. */
+    private val writes = mutableListOf<List<String>>()
+    private val client = TmuxControlClient { bytes ->
+        val lines = bytes.decodeToString().removeSuffix("\n").split('\n')
+        writes += lines
+        sent += lines
+    }
     private var replyNumber = 1000L
     private var finished: Boolean? = null
 
@@ -105,15 +113,20 @@ class TmuxControlSessionTest {
     fun attachListsWindowsFromRecordedTranscript() = runTest(io) {
         val lines = transcriptLines()
         session.start()
-        feed(lines.takeWhile { !it.decodeToString().startsWith("%output") })
+        // With pause-after set, tmux sends output as %extended-output.
+        feed(lines.takeWhile { !it.decodeToString().startsWith("%extended-output") })
 
         assertEquals(
             listOf(
+                TmuxCommands.pauseAfter(TmuxControlSession.PAUSE_AFTER_SECONDS),
                 TmuxCommands.listWindows(),
                 TmuxCommands.paneState(),
             ) + captureCommands(0, 0) + captureCommands(2, 1),
             sent,
         )
+        // Each capture batch goes out in one write, so no output can come between its replies.
+        assertEquals(captureCommands(0, 0), writes[2])
+        assertEquals(captureCommands(2, 1), writes[3])
         val windows = session.windows.value
         assertEquals(listOf(TmuxWindowId(0), TmuxWindowId(1)), windows.map { it.id })
         assertEquals(listOf(0, 1), windows.map { it.index })
@@ -311,7 +324,8 @@ class TmuxControlSessionTest {
 
         // One batch per window and nothing else: no pane query for the "layout", no second capture.
         assertEquals(
-            listOf(TmuxCommands.listWindows(), TmuxCommands.paneState()) + captureCommands(0, 0) + captureCommands(2, 1),
+            listOf(TmuxCommands.pauseAfter(TmuxControlSession.PAUSE_AFTER_SECONDS), TmuxCommands.listWindows(), TmuxCommands.paneState()) +
+                captureCommands(0, 0) + captureCommands(2, 1),
             sent,
         )
         // Nothing was closed or ended; the rows are on @0's screen.
@@ -455,8 +469,7 @@ class TmuxControlSessionTest {
     @Test
     fun otherWindowsAreCapturedBetweenTheEventsTheyWouldHoldBack() = runTest(io) {
         feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
-        session.start()
-        runCurrent()
+        startSession()
         reply(
             "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
             "@1\t1\t0\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tlogs",
@@ -635,8 +648,7 @@ class TmuxControlSessionTest {
     @Test
     fun outputRacingACaptureIsShownExactlyOnce() = runTest(io) {
         feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
-        session.start()
-        runCurrent()
+        startSession()
         reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
         reply(pane(0, 0, active = true))
         // tmux writes output between the replies of the batch: the history capture holds what came before it.
@@ -669,8 +681,7 @@ class TmuxControlSessionTest {
     @Test
     fun paneSwitchingScreensDuringTheCaptureIsCapturedAgain() = runTest(io) {
         feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
-        session.start()
-        runCurrent()
+        startSession()
         reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
         sent.clear()
         reply(pane(0, 0, active = true))
@@ -691,8 +702,7 @@ class TmuxControlSessionTest {
     @Test
     fun shownWindowIsCapturedFirstOneWindowAtATime() = runTest(io) {
         feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
-        session.start()
-        runCurrent()
+        startSession()
         reply(
             "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
             "@1\t1\t0\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tlogs",
@@ -720,10 +730,219 @@ class TmuxControlSessionTest {
         assertEquals(captureCommands(0, 0), sent.take(3))
     }
 
-    private fun TestScope.attachTwoWindows(screenZero: List<String> = listOf("screen zero"), beforeCapture: TestScope.() -> Unit = {}) {
+    @Test
+    fun pausedPaneIsContinuedAndCapturedAgainWithItsHistory() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+        writes.clear()
+
+        feed("%pause %0")
+        assertEquals(listOf(TmuxCommands.paneOutput(TmuxPaneId(0), TmuxCommands.PaneOutput.CONTINUE)) + captureCommands(0, 0), sent)
+        assertEquals(captureCommands(0, 0), writes.last())
+
+        // Output tmux sent before the capture is part of it; output after it is live.
+        reply()
+        feed("%extended-output %0 12 : before")
+        noAlternateScreen()
+        reply("fresh screen")
+        reply(pane(0, 0, active = true))
+        feed("%extended-output %0 0 : after")
+        val text = emulatorText(window(0).bridge)
+        assertTrue(text, text.substringAfterLast(RESET_SCREEN).startsWith("fresh screen"))
+        assertFalse(text, "before" in text)
+        assertTrue(text, text.endsWith("after"))
+
+        // A pane the app does not show is only continued.
+        sent.clear()
+        feed("%pause %1")
+        assertEquals(listOf(TmuxCommands.paneOutput(TmuxPaneId(1), TmuxCommands.PaneOutput.CONTINUE)), sent)
+    }
+
+    @Test
+    fun terminalFallingBehindPausesThePaneOnceAndCapturesItAgain() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+        val chunk = "y".repeat(64 * 1024)
+        val transport = window(0).bridge.transport as TmuxWindowTransport
+
+        // A flood the terminal cannot take as fast as it arrives: 20 x 64 KiB.
+        feedAtOnce(List(20) { "%extended-output %0 0 : $chunk" })
+        assertTrue(transport.queuedOutputBytes <= TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES)
+        // Output still in flight after the pause is dropped as well.
+        feedAtOnce(List(5) { "%extended-output %0 0 : $chunk" })
+        assertTrue(transport.queuedOutputBytes <= TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES)
+
+        // One pause, and once the terminal took what was in hand, one continue and a full capture.
+        assertEquals(listOf(pause(0), resume(0)) + captureCommands(0, 0), sent)
+        reply()
+        reply()
+        feed("%extended-output %0 0 : before-capture")
+        noAlternateScreen()
+        reply("caught up")
+        reply(pane(0, 0, active = true))
+        feed("%extended-output %0 0 : after")
+        val text = emulatorText(window(0).bridge)
+        val latest = text.substringAfterLast(RESET_SCREEN)
+        assertTrue(latest, latest.startsWith("caught up"))
+        assertFalse(latest, "before-capture" in latest)
+        assertTrue(latest, latest.endsWith("after"))
+        // Less than the flood reached the terminal: the screen skipped ahead.
+        assertTrue(text.length < 20 * chunk.length)
+        assertEquals(listOf(pause(0), resume(0)) + captureCommands(0, 0), sent)
+    }
+
+    @Test
+    fun liveWindowsNotShownAreMarkedForOutputAndBells() = runTest(io) {
+        attachTwoWindows()
+        session.showWindow(TmuxWindowId(0))
+        runCurrent()
+
+        feed("%extended-output %0 0 : shown")
+        assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
+        // Output of a pane the window does not show marks nothing either.
+        feed("%extended-output %1 0 : hidden")
+        assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
+
+        feed("%extended-output %2 0 : background")
+        assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT), session.activity.value)
+        ringBell(window(1).bridge)
+        assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.BELL), session.activity.value)
+        // Later output keeps the bell.
+        feed("%extended-output %2 0 : more")
+        assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.BELL), session.activity.value)
+        // A bell in the shown window marks nothing.
+        ringBell(window(0).bridge)
+        assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.BELL), session.activity.value)
+
+        session.showWindow(TmuxWindowId(1))
+        runCurrent()
+        assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
+        session.showWindow(TmuxWindowId(0))
+        runCurrent()
+        assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
+
+        feed("%extended-output %2 0 : again")
+        feed("%unlinked-window-close @1")
+        assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
+        // Live windows always get output.
+        assertTrue(sent.toString(), sent.none { it.startsWith("refresh-client -A") })
+    }
+
+    @Test
+    fun onlyTheShownWindowGetsOutputAndIsCapturedWhenShown() = runTest(io) {
+        session = TmuxControlSession("main", client, engineScope, hostBridge::createTmuxWindowBridge, TmuxBackgroundWindows.SHOWN_ONLY) { finished = it }
         feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        startSession()
+        reply(
+            "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
+            "@1\t1\t0\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\tlogs",
+        )
+        sent.clear()
+        reply(pane(0, 0, active = true), pane(1, 1, active = false, width = 40), pane(2, 1, active = true, width = 39))
+        // No window is shown yet: every pane is paused, so tmux drops its output, and nothing is captured.
+        assertEquals(listOf(pause(0), pause(1), pause(2)), sent)
+        assertEquals(2, session.windows.value.size)
+        feed("%extended-output %2 0 : stale")
+        // tmux reporting a pane this client paused itself changes nothing.
+        sent.clear()
+        repeat(3) { reply() }
+        feed("%pause %1")
+        assertEquals(emptyList<String>(), sent)
+
+        sent.clear()
+        session.showWindow(TmuxWindowId(1))
+        runCurrent()
+        assertEquals(listOf(resume(1), resume(2)) + captureCommands(2, 1), sent)
+        // tmux answers the continue commands first.
+        repeat(2) { reply() }
+        noAlternateScreen()
+        reply("current screen")
+        reply(pane(1, 1, active = false, width = 40), pane(2, 1, active = true, width = 39))
+        feed("%extended-output %2 0 : live")
+        val shown = emulatorText(window(1).bridge)
+        assertTrue(shown, shown.startsWith(RESET_SCREEN + "current screen"))
+        assertFalse(shown, "stale" in shown)
+        assertTrue(shown, shown.endsWith("live"))
+
+        sent.clear()
+        session.showWindow(TmuxWindowId(0))
+        runCurrent()
+        assertEquals(listOf(TmuxCommands.clearWindowSize(TmuxWindowId(1)), pause(1), pause(2), resume(0)) + captureCommands(0, 0), sent)
+        repeat(4) { reply() }
+        noAlternateScreen()
+        reply("screen zero")
+        reply(pane(0, 0, active = true))
+
+        // A new window is paused from the start and not captured until it is shown.
+        sent.clear()
+        feed("%window-add @2")
+        reply(
+            "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
+            "@1\t1\t0\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\tlogs",
+            "@2\t2\t0\tb25d,80x24,0,0,3\tb25d,80x24,0,0,3\tbuild",
+        )
+        reply(pane(3, 2, active = true))
+        assertEquals(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState(TmuxWindowId(2)), pause(3)), sent)
+
+        // A pane split off later is paused as well while its window is not shown, and not in the shown one.
+        sent.clear()
+        feed("%layout-change @2 ${layout("80x24,0,0{40x24,0,0,3,39x24,41,0,4}")} ${layout("80x24,0,0{40x24,0,0,3,39x24,41,0,4}")} *")
+        assertEquals(listOf(pause(4)), sent)
+        sent.clear()
+        feed("%layout-change @0 ${layout("80x24,0,0{40x24,0,0,0,39x24,41,0,5}")} ${layout("80x24,0,0{40x24,0,0,0,39x24,41,0,5}")} *")
+        assertTrue(sent.toString(), sent.none { it.startsWith("refresh-client -A") })
+        // The shown pane got narrower, so it is captured again; its rows are unknown, so with history.
+        assertEquals(captureCommands(0, 0), sent)
+        repeat(2) { reply() }
+        noAlternateScreen()
+        reply("narrow screen zero")
+        reply(pane(0, 0, active = true, width = 40), pane(5, 0, active = false, width = 39))
+
+        // Leaving the console pauses the shown window too; nothing is marked in this mode.
+        sent.clear()
+        session.showWindow(null)
+        runCurrent()
+        assertEquals(listOf(TmuxCommands.clearWindowSize(TmuxWindowId(0)), pause(0), pause(5)), sent)
+        ringBell(window(1).bridge)
+        runCurrent()
+        assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
+        // Never `off`: tmux 3.6 keeps an off pane's output and crashes turning a busy pane off.
+        assertTrue(writes.flatten().none { it.endsWith(":off'") || it.endsWith(":on'") })
+    }
+
+    private fun pause(pane: Int) = TmuxCommands.paneOutput(TmuxPaneId(pane), TmuxCommands.PaneOutput.PAUSE)
+
+    private fun resume(pane: Int) = TmuxCommands.paneOutput(TmuxPaneId(pane), TmuxCommands.PaneOutput.CONTINUE)
+
+    /** Feeds [lines] at once, so the engine handles all of them before any terminal takes output. */
+    private fun TestScope.feedAtOnce(lines: List<String>) {
+        for (line in lines) client.feed("$line\r\n".encodeToByteArray())
+        runCurrent()
+    }
+
+    /** A layout string with the checksum tmux puts in front of [body]. */
+    private fun layout(body: String) = "%04x,%s".format(TmuxLayout.checksum(body), body)
+
+    /** Rings the bell in the terminal of [bridge], as its emulator reports it. */
+    private fun TestScope.ringBell(bridge: TerminalBridge) {
+        // The bell callback is the only parameterless function the emulator receives.
+        @Suppress("UNCHECKED_CAST")
+        val bell = emulatorCallbacks.getValue(bridge.terminalEmulator).single { it is Function0<*> } as () -> Unit
+        bell()
+        runCurrent()
+    }
+
+    /** Starts the engine and answers the flow control setting it sends first. */
+    private fun TestScope.startSession() {
         session.start()
         runCurrent()
+        assertEquals(TmuxCommands.pauseAfter(TmuxControlSession.PAUSE_AFTER_SECONDS), sent.first())
+        reply()
+    }
+
+    private fun TestScope.attachTwoWindows(screenZero: List<String> = listOf("screen zero"), beforeCapture: TestScope.() -> Unit = {}) {
+        feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        startSession()
         reply(
             "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
             "@1\t1\t0\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\tlogs",

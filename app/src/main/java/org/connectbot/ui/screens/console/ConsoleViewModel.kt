@@ -48,6 +48,7 @@ import org.connectbot.sshlib.PortForwarder
 import org.connectbot.terminal.ProgressState
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
 import timber.log.Timber
 import java.util.UUID
@@ -108,7 +109,13 @@ data class ConsoleTmuxState(
     val failure: TmuxActionFailure? = null,
     /** Current directory of each window's shell, shortened for its tab; absent when unknown. */
     val directories: Map<TmuxWindowId, String> = emptyMap(),
+    /** What happened in windows while they were not shown, as the session reports it. */
+    val activity: Map<TmuxWindowId, TmuxWindowActivity> = emptyMap(),
 ) {
+    /** The marks the tabs show: never one on the selected tab, whose window is in view. */
+    val tabMarks: Map<TmuxWindowId, TmuxWindowActivity>
+        get() = if (selectedWindow == null) activity else activity - selectedWindow
+
     val selectedIndex: Int
         get() = windows.indexOfFirst { it.id == selectedWindow }
 
@@ -491,8 +498,8 @@ class ConsoleViewModel @Inject constructor(
     private fun tmuxUpdates(bridge: TerminalBridge, session: TmuxControlSession?) = if (session == null) {
         flowOf(null)
     } else {
-        combine(session.windows.flatMapLatest(::tmuxDirectories), session.shownWindow) { (windows, directories), shown ->
-            TmuxUpdate(bridge, session, windows, shown, directories)
+        combine(session.windows.flatMapLatest(::tmuxDirectories), session.shownWindow, session.activity) { (windows, directories), shown, activity ->
+            TmuxUpdate(bridge, session, windows, shown, directories, activity)
         }
     }
 
@@ -510,6 +517,7 @@ class ConsoleViewModel @Inject constructor(
         val windows: List<TmuxWindow>,
         val shown: TmuxWindowId?,
         val directories: Map<TmuxWindowId, String>,
+        val activity: Map<TmuxWindowId, TmuxWindowActivity>,
     )
 
     private fun onTmuxUpdate(update: TmuxUpdate?) {
@@ -543,7 +551,7 @@ class ConsoleViewModel @Inject constructor(
         memory.order = ids
         _uiState.update { state ->
             val failure = state.tmux?.takeIf { it.session === update.session }?.failure
-            state.copy(tmux = ConsoleTmuxState(update.hostBridge, update.session, update.windows, target, failure, update.directories))
+            state.copy(tmux = ConsoleTmuxState(update.hostBridge, update.session, update.windows, target, failure, update.directories, update.activity))
         }
         sizeTmuxWindow(update.session, target, update.shown)
     }

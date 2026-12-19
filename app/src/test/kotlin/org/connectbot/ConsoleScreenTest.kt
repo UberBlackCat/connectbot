@@ -41,6 +41,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -74,6 +75,7 @@ import dagger.hilt.android.testing.HiltAndroidTest
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import org.connectbot.data.EntityIds
 import org.connectbot.data.entity.Host
@@ -102,6 +104,7 @@ import org.connectbot.terminal.TerminalUrlSource
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
 import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.LocalTerminalManager
 import org.connectbot.ui.navigation.navigateToConsole
@@ -1097,13 +1100,14 @@ class ConsoleScreenTest {
         selected: Int,
         otherHosts: List<TerminalBridge> = emptyList(),
         directories: Map<TmuxWindowId, String> = emptyMap(),
+        activity: Map<TmuxWindowId, TmuxWindowActivity> = emptyMap(),
     ): TmuxConsole {
         val host = Host(id = UUID(0, 1), nickname = "tmux host")
         val hostBridge = terminalPageBridge(host)
         val windows = listOf("shell", "vim").mapIndexed { index, name ->
             TmuxWindow(TmuxWindowId(index), index, name, TmuxPaneId(index), terminalPageBridge(host))
         }
-        val tmux = ConsoleTmuxState(hostBridge, mock(TmuxControlSession::class.java), windows, TmuxWindowId(selected), directories = directories)
+        val tmux = ConsoleTmuxState(hostBridge, mock(TmuxControlSession::class.java), windows, TmuxWindowId(selected), directories = directories, activity = activity)
         val state = MutableStateFlow(ConsoleUiState(bridges = listOf(hostBridge) + otherHosts, isLoading = false, tmux = tmux))
         val viewModel = mock(ConsoleViewModel::class.java)
         `when`(viewModel.uiState).thenReturn(state)
@@ -1265,6 +1269,27 @@ class ConsoleScreenTest {
 
         composeTestRule.onNodeWithText("0: shell · src").assertIsDisplayed()
         composeTestRule.onNodeWithText("1: vim").assertIsDisplayed()
+    }
+
+    @Test
+    fun tmuxTabsMarkNewOutputAndBellsOfWindowsNotInView() {
+        val console = showTmuxConsole(selected = 0, activity = mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT))
+        val other = composeTestRule.onNodeWithTag("tmux_tab_@1")
+        other.assert(hasContentDescription("New output"))
+        composeTestRule.onNodeWithTag("tmux_tab_mark_@1", useUnmergedTree = true).assertIsDisplayed()
+
+        // A bell replaces the dot.
+        console.state.update { it.copy(tmux = it.tmux?.copy(activity = mapOf(TmuxWindowId(1) to TmuxWindowActivity.BELL))) }
+        composeTestRule.waitForIdle()
+        other.assert(hasContentDescription("Bell"))
+        other.assert(hasContentDescription("New output").not())
+
+        // The window in view never shows a mark, and a cleared mark disappears.
+        console.state.update { it.copy(tmux = it.tmux?.copy(activity = mapOf(TmuxWindowId(0) to TmuxWindowActivity.BELL))) }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("tmux_tab_mark_@0", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("tmux_tab_mark_@1", useUnmergedTree = true).assertDoesNotExist()
+        other.assert(hasContentDescription("Bell").not())
     }
 
     private fun showPlainConsole(

@@ -192,6 +192,26 @@ class TmuxControlParserTest {
     }
 
     @Test
+    fun extendedOutputDataKeepsColonsSpacesAndEscapes() {
+        val r = parse("\u001bP1000p%extended-output %7 0 :  a : b:c\\033[0m\\015\\012\n%extended-output %7 3 :\n")
+        val (first, empty) = r.output
+        assertEquals(TmuxPaneId(7), first.pane)
+        assertEquals(0L, first.ageMillis)
+        assertArrayEquals(" a : b:c\u001b[0m\r\n".encodeToByteArray(), first.data)
+        assertEquals(3L, empty.ageMillis)
+        assertEquals(0, empty.data.size)
+    }
+
+    @Test
+    fun pauseAndContinueNamePanes() {
+        val r = parse("\u001bP1000p%pause %4\n%continue %4\n%pause\n")
+        assertEquals(
+            listOf(TmuxNotification.Pause(TmuxPaneId(4)), TmuxNotification.Continue(TmuxPaneId(4)), TmuxNotification.Unknown("%pause")),
+            r.notifications,
+        )
+    }
+
+    @Test
     fun flowControlTranscriptUsesExtendedOutput() {
         val r = parse(transcript("flow_control"))
         // Output switches to %extended-output once pause-after is set.

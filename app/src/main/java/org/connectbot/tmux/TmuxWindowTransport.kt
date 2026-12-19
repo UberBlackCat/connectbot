@@ -19,8 +19,10 @@ package org.connectbot.tmux
 
 import android.net.Uri
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.launch
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.DisconnectReason
@@ -36,7 +38,21 @@ class TmuxWindowTransport internal constructor(
     val window: TmuxWindowId,
     private val session: TmuxControlSession,
 ) : AbsTransport() {
-    private val output = Channel<ByteArray>(Channel.UNLIMITED)
+    /** Output not yet taken by the bridge's relay. */
+    private val inbox = Channel<ByteArray>(Channel.UNLIMITED)
+
+    /** The relay takes one piece at a time, so a piece is handed over only when it finished the last one. */
+    private val output = Channel<ByteArray>(Channel.RENDEZVOUS)
+
+    private val lock = Any()
+
+    /** Bytes in [inbox] and the piece being handed over; guarded by [lock]. */
+    private var queuedBytes = 0L
+
+    /** Whether the session waits to hear that the relay caught up; guarded by [lock]. */
+    private var drainWanted = false
+
+    private var pump: Job? = null
 
     @Volatile
     private var open = true
@@ -74,12 +90,73 @@ class TmuxWindowTransport internal constructor(
 
     override fun isSessionOpen(): Boolean = open
 
+    /** The window's terminal rang the bell. */
+    fun onBell() {
+        session.onWindowBell(window)
+    }
+
+    /**
+     * Queues pane output for the terminal. Returns false, and queues nothing, when the
+     * output would take more than [MAX_QUEUED_OUTPUT_BYTES] of the queue; then the caller
+     * stops the pane and calls [dropQueued].
+     */
+    internal fun deliverOutput(bytes: ByteArray): Boolean {
+        synchronized(lock) {
+            if (queuedBytes + bytes.size > MAX_QUEUED_OUTPUT_BYTES) return false
+            queuedBytes += bytes.size
+        }
+        inbox.trySend(bytes)
+        return true
+    }
+
+    /** Queues a screen capture, which is never dropped, whatever the queue holds. */
     internal fun deliver(bytes: ByteArray) {
-        output.trySend(bytes)
+        synchronized(lock) { queuedBytes += bytes.size }
+        inbox.trySend(bytes)
+    }
+
+    /**
+     * Drops the output still queued and asks to be told through
+     * [TmuxControlSession.onWindowDrained] once the terminal has taken the rest.
+     */
+    internal fun dropQueued() {
+        val drained = synchronized(lock) {
+            while (true) {
+                val piece = inbox.tryReceive().getOrNull() ?: break
+                queuedBytes -= piece.size
+            }
+            drainWanted = queuedBytes > 0
+            !drainWanted
+        }
+        if (drained) session.onWindowDrained(window)
+    }
+
+    /** Bytes queued for the terminal and not yet taken by it. */
+    internal val queuedOutputBytes: Long get() = synchronized(lock) { queuedBytes }
+
+    /** Starts handing queued output to the relay, one piece at a time. */
+    internal fun start(scope: CoroutineScope) {
+        pump = scope.launch {
+            try {
+                for (piece in inbox) {
+                    output.send(piece)
+                    val drained = synchronized(lock) {
+                        queuedBytes -= piece.size
+                        (drainWanted && queuedBytes == 0L).also { if (it) drainWanted = false }
+                    }
+                    if (drained) session.onWindowDrained(window)
+                }
+            } finally {
+                output.close()
+            }
+        }
     }
 
     internal fun end() {
         open = false
+        // Output of a window that is gone is not shown any more.
+        inbox.close()
+        pump?.cancel()
         output.close()
     }
 
@@ -97,4 +174,17 @@ class TmuxWindowTransport internal constructor(
     override fun getLocalIpAddress(): String? = null
 
     override fun resetOnConnectionChange(): Boolean = false
+
+    companion object {
+        /**
+         * Most pane output, in bytes, queued for one window's terminal. tmux only pauses a
+         * pane that this client falls behind on reading, but the client reads the
+         * connection at once and the terminal is what falls behind; without a bound, a
+         * flood such as `yes` would fill the app's memory and the window would lag minutes
+         * behind. Past the bound the pane is paused, its queue dropped, and once the
+         * terminal caught up the pane is continued and captured again: the screen skips
+         * ahead instead of replaying everything.
+         */
+        const val MAX_QUEUED_OUTPUT_BYTES = 1L shl 20
+    }
 }

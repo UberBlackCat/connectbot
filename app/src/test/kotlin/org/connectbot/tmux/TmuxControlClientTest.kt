@@ -50,11 +50,12 @@ class TmuxControlClientTest {
     }
 
     @Test
-    fun batchedCommandsKeepOrder() = runTest {
+    fun batchedCommandsGoOutInOneWriteAndKeepOrder() = runTest {
         server("\u001bP1000p")
         val replies = async { client.commands(listOf("a", "b", "c")) }
         yield()
-        assertEquals(listOf("a\n", "b\n", "c\n"), sent)
+        // One write, so tmux reads the batch at once and nothing comes between its replies.
+        assertEquals(listOf("a\nb\nc\n"), sent)
         server("%begin 1 1 1\n1\n%end 1 1 1\n%begin 1 2 1\n2\n%end 1 2 1\n%begin 1 3 1\n3\n%end 1 3 1\n")
         assertEquals(listOf("1", "2", "3"), replies.await().map { it.text })
     }

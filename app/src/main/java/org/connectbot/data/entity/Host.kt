@@ -168,6 +168,10 @@ data class Host(
     /** tmux session to attach to, or create, in control mode; see [org.connectbot.tmux.TmuxCommands.isValidSessionName]. */
     @ColumnInfo(name = "tmux_session_name", defaultValue = "'main'")
     val tmuxSessionName: String = "main",
+
+    /** In tmux control mode: whether windows that are not shown get output too. */
+    @ColumnInfo(name = "tmux_background_windows", defaultValue = "'LIVE'")
+    val tmuxBackgroundWindows: TmuxBackgroundWindows = TmuxBackgroundWindows.LIVE,
 ) {
     /**
      * Get the URI representation of this host (Java interop helper).

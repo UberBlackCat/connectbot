@@ -89,6 +89,12 @@ object TmuxCommands {
     /** Pauses panes whose output is more than [seconds] behind, see [paneOutput]. */
     fun pauseAfter(seconds: Int) = "refresh-client -f pause-after=$seconds"
 
+    /**
+     * What [paneOutput] asks tmux to do with a pane's output. Prefer [PAUSE] to stop a pane:
+     * tmux drops the output of a paused pane, but keeps all output of a pane that is [OFF]
+     * and sends it once the pane is [ON] again, and tmux 3.6 crashes when a pane with output
+     * still queued for this client is turned [OFF].
+     */
     enum class PaneOutput(val action: String) { ON("on"), OFF("off"), CONTINUE("continue"), PAUSE("pause") }
 
     fun paneOutput(pane: TmuxPaneId, state: PaneOutput) = "refresh-client -A ${quote("$pane:${state.action}")}"

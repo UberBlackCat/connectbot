@@ -157,6 +157,7 @@ class TmuxControlSsh : SSH {
                 client = tmux,
                 scope = scope,
                 createWindowBridge = { transport -> checkNotNull(hostBridge).createTmuxWindowBridge(transport) },
+                backgroundWindows = currentHost.tmuxBackgroundWindows,
                 onFinished = { serverExit ->
                     started.serverExit = serverExit
                     hostBridge?.clearTmuxSession(started.session)

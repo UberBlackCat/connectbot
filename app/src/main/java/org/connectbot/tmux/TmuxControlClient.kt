@@ -116,23 +116,25 @@ class TmuxControlClient(private val write: suspend (ByteArray) -> Unit) {
     suspend fun commands(commands: List<String>): List<TmuxCommandResult> = send(commands).map { it.await().result }
 
     /**
-     * Writes [commands] in order and returns once they are written, without waiting
-     * for tmux. Commands sent by later calls follow them on the wire.
+     * Writes [commands] in order, in one write, and returns once they are written,
+     * without waiting for tmux. tmux reads such lines together and runs them in one
+     * pass of its command queue, so pane output does not come between their replies.
+     * Commands sent by later calls
+     * follow them on the wire.
      */
     suspend fun send(commands: List<String>): List<Deferred<TmuxReply>> {
         commands.forEach { command ->
             require('\n' !in command && '\r' !in command) { "tmux commands must be a single line" }
         }
+        if (commands.isEmpty()) return emptyList()
+        val bytes = commands.joinToString(separator = "\n", postfix = "\n").encodeToByteArray()
         return sendMutex.withLock {
-            commands.map { command ->
-                val reply = CompletableDeferred<TmuxReply>()
-                synchronized(lock) {
-                    if (exited.isCompleted) throw TmuxControlClosedException("tmux control mode has ended")
-                    pending.addLast(Pending(command, reply))
-                }
-                write((command + "\n").encodeToByteArray())
-                reply
+            val replies = synchronized(lock) {
+                if (exited.isCompleted) throw TmuxControlClosedException("tmux control mode has ended")
+                commands.map { command -> CompletableDeferred<TmuxReply>().also { pending.addLast(Pending(command, it)) } }
             }
+            write(bytes)
+            replies
         }
     }
 

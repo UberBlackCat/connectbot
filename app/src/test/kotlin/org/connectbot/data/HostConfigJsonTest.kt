@@ -28,6 +28,7 @@ import org.connectbot.data.entity.TelnetEchoMode
 import org.connectbot.data.entity.TelnetNegotiationMode
 import org.connectbot.data.entity.TelnetNewlinePolicy
 import org.connectbot.data.entity.TelnetNonBinaryPolicy
+import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -162,12 +163,13 @@ class HostConfigJsonTest {
     @Test
     fun tmuxControlModeSurvivesJsonRoundTrip() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        database.hostDao().insert(Host(nickname = "tmux", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work"))
+        database.hostDao().insert(Host(nickname = "tmux", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxBackgroundWindows = TmuxBackgroundWindows.SHOWN_ONLY))
         val json = HostConfigJson.exportToJson(context, database).first
         database.clearAllTables()
         HostConfigJson.importFromJson(context, database, json)
         val restored = database.hostDao().getAll().single()
         assertThat(restored.tmuxControlMode).isTrue()
         assertThat(restored.tmuxSessionName).isEqualTo("work")
+        assertThat(restored.tmuxBackgroundWindows).isEqualTo(TmuxBackgroundWindows.SHOWN_ONLY)
     }
 }

@@ -17,6 +17,7 @@
 
 package org.connectbot.ui.screens.console
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,11 +25,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -51,6 +55,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -60,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.connectbot.R
 import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.components.FocusableAlertDialog
 
@@ -68,13 +74,16 @@ internal object TmuxTabBarTestTags {
     const val RENAME_FIELD = "tmux_rename_field"
 
     fun tab(window: TmuxWindowId) = "tmux_tab_$window"
+
+    fun mark(window: TmuxWindowId) = "tmux_tab_mark_$window"
 }
 
 /**
  * One tab per window of the tmux session on the current host, in tmux index order,
  * and a button for a new window. A tab names the window's directory from
- * [directories] when its shell reported one. A long press on a tab offers to rename
- * or close its window.
+ * [directories] when its shell reported one, and is marked from [marks] when its
+ * window had output or rang the bell while it was not shown. A long press on a tab
+ * offers to rename or close its window.
  */
 @Composable
 internal fun TmuxTabBar(
@@ -88,6 +97,7 @@ internal fun TmuxTabBar(
     onNewWindow: () -> Unit,
     modifier: Modifier = Modifier,
     directories: Map<TmuxWindowId, String> = emptyMap(),
+    marks: Map<TmuxWindowId, TmuxWindowActivity> = emptyMap(),
 ) {
     Surface(
         modifier = modifier
@@ -111,6 +121,7 @@ internal fun TmuxTabBar(
                             TmuxTab(
                                 window = window,
                                 directory = directories[window.id],
+                                mark = marks[window.id],
                                 selected = window.id == selectedWindow,
                                 onClick = { onSelectWindow(window.id) },
                                 onLongClick = { onMenuWindowChange(window.id) },
@@ -149,6 +160,7 @@ internal fun TmuxTabBar(
 private fun TmuxTab(
     window: TmuxWindow,
     directory: String?,
+    mark: TmuxWindowActivity?,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -167,18 +179,44 @@ private fun TmuxTab(
             .testTag(TmuxTabBarTestTags.tab(window.id)),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = if (directory == null) {
-                stringResource(R.string.console_tmux_tab_label, window.index, window.name)
-            } else {
-                stringResource(R.string.console_tmux_tab_label_with_directory, window.index, window.name, directory)
-            },
-            style = MaterialTheme.typography.titleSmall,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 160.dp),
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (directory == null) {
+                    stringResource(R.string.console_tmux_tab_label, window.index, window.name)
+                } else {
+                    stringResource(R.string.console_tmux_tab_label_with_directory, window.index, window.name, directory)
+                },
+                style = MaterialTheme.typography.titleSmall,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 160.dp),
+            )
+            if (mark != null) TmuxTabMark(mark, Modifier.padding(start = 6.dp).testTag(TmuxTabBarTestTags.mark(window.id)))
+        }
+    }
+}
+
+/** A dot for new output, or a bell when the window rang, beside a tab's label. */
+@Composable
+private fun TmuxTabMark(mark: TmuxWindowActivity, modifier: Modifier = Modifier) {
+    when (mark) {
+        TmuxWindowActivity.BELL -> Icon(
+            imageVector = Icons.Default.Notifications,
+            contentDescription = stringResource(R.string.console_tmux_tab_bell),
+            tint = MaterialTheme.colorScheme.tertiary,
+            modifier = modifier.size(14.dp),
         )
+
+        TmuxWindowActivity.OUTPUT -> {
+            val description = stringResource(R.string.console_tmux_tab_new_output)
+            Box(
+                modifier = modifier
+                    .size(6.dp)
+                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                    .semantics { contentDescription = description },
+            )
+        }
     }
 }
 

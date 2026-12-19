@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.connectbot.service.TerminalBridge
 import timber.log.Timber
 import java.io.ByteArrayOutputStream
@@ -45,6 +46,15 @@ data class TmuxWindow(
     val bridge: TerminalBridge,
 )
 
+/** What happened in a window while the app did not show it. */
+enum class TmuxWindowActivity {
+    /** The window got output. */
+    OUTPUT,
+
+    /** A program in the window rang the bell. */
+    BELL,
+}
+
 /**
  * The windows of one tmux session attached in control mode.
  *
@@ -54,6 +64,13 @@ data class TmuxWindow(
  * clients of the session stay where they are. Only the shown window takes this
  * client's terminal size.
  *
+ * Output is flow controlled: a pane is paused when tmux finds this client far behind on
+ * it, or when its window's terminal falls more than
+ * [TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES] behind; once the terminal caught up, the
+ * pane is continued and captured again. With [TmuxBackgroundWindows.SHOWN_ONLY], the
+ * panes of windows that are not shown stay paused, so tmux drops their output, and a
+ * window is captured again when it is shown.
+ *
  * All tmux state is handled by one coroutine in [scope], in the order tmux sent it.
  */
 class TmuxControlSession internal constructor(
@@ -62,6 +79,8 @@ class TmuxControlSession internal constructor(
     private val client: TmuxControlClient,
     private val scope: CoroutineScope,
     private val createWindowBridge: (TmuxWindowTransport) -> TerminalBridge,
+    /** Whether windows that are not shown get output; fixed for the attached session. */
+    private val backgroundWindows: TmuxBackgroundWindows = TmuxBackgroundWindows.LIVE,
     private val onFinished: (serverExit: Boolean) -> Unit,
 ) {
     private val _windows = MutableStateFlow<List<TmuxWindow>>(emptyList())
@@ -74,12 +93,25 @@ class TmuxControlSession internal constructor(
     /** The window the app shows, as set by [showWindow]. */
     val shownWindow: StateFlow<TmuxWindowId?> = _shownWindow.asStateFlow()
 
+    private val _activity = MutableStateFlow<Map<TmuxWindowId, TmuxWindowActivity>>(emptyMap())
+
+    /**
+     * Windows that got output or rang the bell since they were last shown. A bell
+     * outranks output. Stays empty with [TmuxBackgroundWindows.SHOWN_ONLY].
+     */
+    val activity: StateFlow<Map<TmuxWindowId, TmuxWindowActivity>> = _activity.asStateFlow()
+
     private sealed interface Event {
         class Notification(val notification: TmuxNotification, val sequence: Long) : Event
 
         class Show(val window: TmuxWindowId?) : Event
 
         class Resize(val window: TmuxWindowId, val columns: Int, val rows: Int) : Event
+
+        class Bell(val window: TmuxWindowId) : Event
+
+        /** The terminal of [window] took all output queued for it. */
+        class Drained(val window: TmuxWindowId) : Event
 
         /** Captures the next window of [pendingCaptures]; at most one is queued at a time. */
         data object CaptureNext : Event
@@ -96,6 +128,12 @@ class TmuxControlSession internal constructor(
         val bridge: TerminalBridge,
     ) {
         var filter = TmuxPassthroughFilter()
+
+        /** All panes of the window, as tmux last listed them. */
+        var panes: Set<TmuxPaneId> = setOf(activePane)
+
+        /** Pane paused because the terminal fell behind; its output is dropped until it is captured again. */
+        var backlogPane: TmuxPaneId? = null
 
         /** Output with a sequence up to this one is already part of the last capture. */
         var outputFloor = Long.MAX_VALUE
@@ -126,6 +164,12 @@ class TmuxControlSession internal constructor(
     @Volatile
     private var wantedShown: TmuxWindowId? = null
 
+    /**
+     * Panes this client paused because their window is not shown. `off` would not do:
+     * tmux 3.6 keeps the output of a pane that is off and sends all of it once it is on.
+     */
+    private val hiddenPanes = HashSet<TmuxPaneId>()
+
     /** Structural notifications up to this sequence are reflected in the last window list. */
     private var structureFloor = 0L
 
@@ -143,6 +187,8 @@ class TmuxControlSession internal constructor(
         }
         eventJob = scope.launch {
             try {
+                // tmux 3.2 and later: a pane this client falls behind on is paused instead of queued.
+                fireAndForget(listOf(TmuxCommands.pauseAfter(PAUSE_AFTER_SECONDS)))
                 synchronize()
                 for (event in events) handle(event)
             } catch (e: CancellationException) {
@@ -190,6 +236,16 @@ class TmuxControlSession internal constructor(
         events.trySend(Event.Resize(window, columns, rows))
     }
 
+    /** The terminal of [window] took all output queued for it, see [TmuxWindowTransport.dropQueued]. */
+    internal fun onWindowDrained(window: TmuxWindowId) {
+        events.trySend(Event.Drained(window))
+    }
+
+    /** The terminal of [window] rang the bell. */
+    internal fun onWindowBell(window: TmuxWindowId) {
+        events.trySend(Event.Bell(window))
+    }
+
     internal suspend fun sendKeys(window: TmuxWindowId, bytes: ByteArray) {
         val pane = entries[window]?.activePane ?: throw IOException("tmux window $window is closed")
         logFailures(client.send(TmuxCommands.sendKeys(pane, bytes)))
@@ -232,6 +288,10 @@ class TmuxControlSession internal constructor(
 
             is Event.CaptureNext -> captureNext()
 
+            is Event.Bell -> markActivity(event.window, TmuxWindowActivity.BELL)
+
+            is Event.Drained -> entries[event.window]?.let { resumeAfterBacklog(it) }
+
             is Event.Resize -> {
                 sizes[event.window] = Size(event.columns, event.rows)
                 if (shown == event.window && entries.containsKey(event.window)) {
@@ -246,9 +306,23 @@ class TmuxControlSession internal constructor(
         when (notification) {
             is TmuxNotification.Output -> {
                 val entry = entries.values.firstOrNull { it.activePane == notification.pane } ?: return
-                if (sequence <= entry.outputFloor) return
+                if (sequence <= entry.outputFloor || entry.backlogPane == notification.pane) return
                 val data = entry.filter.filter(notification.data)
-                if (data.isNotEmpty()) entry.transport.deliver(data)
+                if (data.isEmpty()) return
+                if (entry.transport.deliverOutput(data)) {
+                    markActivity(entry.id, TmuxWindowActivity.OUTPUT)
+                } else {
+                    pauseForBacklog(entry)
+                }
+            }
+
+            is TmuxNotification.Pause -> {
+                val pane = notification.pane
+                // A pause this client asked for itself is undone where it was asked for.
+                if (pane in hiddenPanes || entries.values.any { it.backlogPane == pane }) return
+                // tmux dropped output of the pane, so its screen is taken again once it continues.
+                fireAndForget(listOf(TmuxCommands.paneOutput(pane, TmuxCommands.PaneOutput.CONTINUE)))
+                entries.values.firstOrNull { it.activePane == pane }?.let { capture(listOf(it)) }
             }
 
             is TmuxNotification.WindowAdd -> {
@@ -280,11 +354,16 @@ class TmuxControlSession internal constructor(
             is TmuxNotification.LayoutChange -> {
                 val entry = entries[notification.window] ?: return
                 if (!structural) return
-                val pane = TmuxLayout.parse(notification.layout)?.panes()?.firstOrNull { it.pane == entry.activePane }
+                val panes = TmuxLayout.parse(notification.layout)?.panes()
+                if (panes != null && panes.isNotEmpty()) {
+                    entry.panes = panes.map { it.pane }.toSet()
+                    fireAndForget(paneOutputCommands())
+                }
+                val pane = panes?.firstOrNull { it.pane == entry.activePane }
                 when {
                     pane == null -> refreshActivePane(entry)
 
-                    entry.capturedSize != null && entry.capturedSize != (pane.width to pane.height) ->
+                    entry.capturedSize != null && entry.capturedSize != (pane.width to pane.height) && receivesOutput(entry) ->
                         capture(entry, withHistory = !entry.capturedRowsMatch)
                 }
             }
@@ -302,12 +381,66 @@ class TmuxControlSession internal constructor(
         val previous = shown
         shown = window
         _shownWindow.value = window
+        if (window != null) _activity.value -= window
         val commands = mutableListOf<String>()
         if (previous != null && entries.containsKey(previous)) commands += TmuxCommands.clearWindowSize(previous)
         if (window != null && entries.containsKey(window)) {
             sizes[window]?.let { commands += TmuxCommands.windowSize(window, it.columns, it.rows) }
         }
+        commands += paneOutputCommands()
         fireAndForget(commands)
+        // Without output while it was not shown, the window's screen is out of date.
+        val entry = window?.let(entries::get)
+        if (entry != null && backgroundWindows == TmuxBackgroundWindows.SHOWN_ONLY) capture(listOf(entry))
+    }
+
+    /**
+     * Pauses the active pane of [entry], whose terminal fell too far behind, and drops
+     * the output queued for it; [resumeAfterBacklog] follows once the terminal caught up.
+     */
+    private suspend fun pauseForBacklog(entry: Entry) {
+        val pane = entry.activePane
+        entry.backlogPane = pane
+        fireAndForget(listOf(TmuxCommands.paneOutput(pane, TmuxCommands.PaneOutput.PAUSE)))
+        entry.transport.dropQueued()
+    }
+
+    /** Continues the pane [pauseForBacklog] paused and captures it, unless its window must stay paused. */
+    private suspend fun resumeAfterBacklog(entry: Entry) {
+        val pane = entry.backlogPane ?: return
+        entry.backlogPane = null
+        if (pane in hiddenPanes) return
+        fireAndForget(listOf(TmuxCommands.paneOutput(pane, TmuxCommands.PaneOutput.CONTINUE)))
+        capture(listOf(entry))
+    }
+
+    /** Whether tmux sends output for the panes of [entry]. */
+    private fun receivesOutput(entry: Entry) = backgroundWindows == TmuxBackgroundWindows.LIVE || entry.id == shown
+
+    /**
+     * Commands that pause exactly the panes of the windows that do not [receivesOutput]
+     * and continue the others this client paused for that reason, for every window it knows.
+     * A continued window is captured again by the caller.
+     */
+    private fun paneOutputCommands(): List<String> {
+        val wanted = entries.values.filterNot(::receivesOutput).flatMapTo(HashSet()) { it.panes }
+        val known = entries.values.flatMapTo(HashSet()) { it.panes }
+        // Panes that are gone need no command.
+        hiddenPanes.retainAll(known)
+        val commands = mutableListOf<String>()
+        wanted.filterNot(hiddenPanes::contains).sortedBy { it.value }.forEach { commands += TmuxCommands.paneOutput(it, TmuxCommands.PaneOutput.PAUSE) }
+        hiddenPanes.filterNot(wanted::contains).sortedBy { it.value }.forEach { commands += TmuxCommands.paneOutput(it, TmuxCommands.PaneOutput.CONTINUE) }
+        hiddenPanes.clear()
+        hiddenPanes += wanted
+        return commands
+    }
+
+    /** Marks [window] for [kind] while it is not shown; a bell is kept over later output. */
+    private fun markActivity(window: TmuxWindowId, kind: TmuxWindowActivity) {
+        if (backgroundWindows != TmuxBackgroundWindows.LIVE || window == shown || !entries.containsKey(window)) return
+        val current = _activity.value[window]
+        if (current == kind || current == TmuxWindowActivity.BELL) return
+        _activity.value += window to kind
     }
 
     /** Reconciles the window list with tmux, for attaching and after the client changed sessions. */
@@ -317,7 +450,9 @@ class TmuxControlSession internal constructor(
         if (!panesReply.result.success) throw TmuxCommandException(TmuxCommands.paneState(), panesReply.result)
         structureFloor = windowsReply.notificationsBefore
         val listed = parseWindows(windowsReply.result)
-        val active = parsePanes(panesReply.result).filter { it.active }.associate { it.window to it.pane }
+        val panes = parsePanes(panesReply.result)
+        val active = panes.filter { it.active }.associate { it.window to it.pane }
+        val windowPanes = panes.groupBy({ it.window }, { it.pane })
         for (id in entries.keys.toList()) {
             if (listed.none { it.id == id }) removeWindow(id)
         }
@@ -326,8 +461,9 @@ class TmuxControlSession internal constructor(
             val pane = active[window.id] ?: continue
             val entry = entries[window.id]
             if (entry == null) {
-                toCapture += createEntry(window, pane)
+                toCapture += createEntry(window, pane, windowPanes[window.id].orEmpty())
             } else {
+                entry.panes = windowPanes[window.id].orEmpty().toSet() + pane
                 entry.index = window.index
                 entry.name = window.name
                 if (entry.activePane != pane) {
@@ -337,22 +473,28 @@ class TmuxControlSession internal constructor(
             }
         }
         publish()
+        fireAndForget(paneOutputCommands())
         capture(toCapture)
     }
 
     private suspend fun addWindow(window: TmuxWindowId) {
         val (windowsReply, panesReply) = client.send(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState(window))).map { it.await() }
         val info = parseWindows(windowsReply.result).firstOrNull { it.id == window } ?: return
-        val pane = parsePanes(panesReply.result).firstOrNull { it.window == window && it.active }?.pane ?: return
-        val entry = createEntry(info, pane)
+        val panes = parsePanes(panesReply.result).filter { it.window == window }
+        val pane = panes.firstOrNull { it.active }?.pane ?: return
+        val entry = createEntry(info, pane, panes.map { it.pane })
         publish()
+        fireAndForget(paneOutputCommands())
         capture(listOf(entry))
     }
 
     private suspend fun refreshActivePane(entry: Entry) {
         val reply = client.send(listOf(TmuxCommands.paneState(entry.id))).single().await()
-        val pane = parsePanes(reply.result).firstOrNull { it.window == entry.id && it.active }?.pane ?: return
+        val panes = parsePanes(reply.result).filter { it.window == entry.id }
+        val pane = panes.firstOrNull { it.active }?.pane ?: return
         if (entries[entry.id] !== entry) return
+        entry.panes = panes.map { it.pane }.toSet()
+        fireAndForget(paneOutputCommands())
         if (pane != entry.activePane) {
             entry.activePane = pane
             publish()
@@ -360,15 +502,21 @@ class TmuxControlSession internal constructor(
         capture(listOf(entry))
     }
 
-    private fun createEntry(window: WindowInfo, pane: TmuxPaneId): Entry {
+    private fun createEntry(window: WindowInfo, pane: TmuxPaneId, panes: List<TmuxPaneId>): Entry {
         val transport = TmuxWindowTransport(window.id, this)
+        transport.start(scope)
         val bridge = createWindowBridge(transport)
-        return Entry(window.id, window.index, window.name, pane, transport, bridge).also { entries[window.id] = it }
+        return Entry(window.id, window.index, window.name, pane, transport, bridge).also {
+            it.panes = panes.toSet() + pane
+            entries[window.id] = it
+        }
     }
 
     private fun removeWindow(window: TmuxWindowId) {
         val entry = entries.remove(window) ?: return
         sizes.remove(window)
+        hiddenPanes.removeAll(entry.panes)
+        _activity.value -= window
         if (shown == window) {
             shown = null
             _shownWindow.value = null
@@ -384,7 +532,9 @@ class TmuxControlSession internal constructor(
      * console sent meanwhile are handled in between and a long history in another
      * window holds back the shown one for at most one capture.
      */
-    private suspend fun capture(targets: List<Entry>) {
+    private suspend fun capture(allTargets: List<Entry>) {
+        // A window without output is captured when it is shown.
+        val targets = allTargets.filter(::receivesOutput)
         if (targets.isEmpty()) return
         val first = targets.firstOrNull { it.id == wantedShown } ?: targets.first()
         capture(first, withHistory = true)
@@ -394,7 +544,7 @@ class TmuxControlSession internal constructor(
     }
 
     private suspend fun captureNext() {
-        pendingCaptures.removeAll { entries[it.id] !== it }
+        pendingCaptures.removeAll { entries[it.id] !== it || !receivesOutput(it) }
         val next = pendingCaptures.firstOrNull { it.id == wantedShown } ?: pendingCaptures.firstOrNull() ?: return
         capture(next, withHistory = true)
         if (pendingCaptures.isNotEmpty()) events.trySend(Event.CaptureNext)
@@ -448,6 +598,7 @@ class TmuxControlSession internal constructor(
         entries.clear()
         _windows.value = emptyList()
         _shownWindow.value = null
+        _activity.value = emptyMap()
         ending.forEach(::dispose)
         onFinished(client.exitReceived)
     }
@@ -517,6 +668,9 @@ class TmuxControlSession internal constructor(
          * so more would be dropped on arrival. Raise it once termlib takes a limit.
          */
         const val HISTORY_LINES = 1000
+
+        /** Seconds of output a pane may fall behind before tmux pauses it. */
+        const val PAUSE_AFTER_SECONDS = 10
 
         /** How often a window is captured when it switched screens during the capture. */
         private const val CAPTURE_ATTEMPTS = 3

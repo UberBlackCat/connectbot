@@ -580,6 +580,14 @@
 	<string name="hostpref_tmux_session_summary">Attached when connecting; created if it does not exist</string>
 	<!-- Error below the tmux session field when the name cannot be used. -->
 	<string name="hostpref_tmux_session_error">Use 1 to 64 letters, digits, “-” or “_”</string>
+	<!-- Label of the drop-down below the tmux session field that chooses which tmux windows (shown as console tabs) receive output while another one is shown. -->
+	<string name="hostpref_tmux_background_windows_title">Background windows</string>
+	<!-- Help text below the tmux background windows drop-down (hostpref_tmux_background_windows_title); applies the next time the host connects. -->
+	<string name="hostpref_tmux_background_windows_summary">Applies from the next connection</string>
+	<!-- Option of hostpref_tmux_background_windows_title: every tmux window keeps receiving output, so tabs show new output and bells. -->
+	<string name="hostpref_tmux_background_windows_live">Live (notifications, unread marks)</string>
+	<!-- Option of hostpref_tmux_background_windows_title: only the tmux window shown in the console receives output; others are fetched again when shown. -->
+	<string name="hostpref_tmux_background_windows_shown_only">Only the shown window (saves data and battery)</string>
 	<!-- Note in the post-login automation entry of the host editor while tmux control mode is on for the host. -->
 	<string name="hostpref_postlogin_tmux_note">Not run in tmux control mode</string>
 
@@ -750,6 +758,10 @@
 	<string name="console_tmux_tab_label">%1$d: %2$s</string>
 	<!-- Label of a tmux tab whose shell reported its current directory; %1$d is the tmux window number, %2$s the window name, %3$s the last part of the directory path, for example "1: zsh · src". -->
 	<string name="console_tmux_tab_label_with_directory">%1$d: %2$s · %3$s</string>
+	<!-- Content description of the small dot beside a tmux tab's label: the window got output while another tab was shown. -->
+	<string name="console_tmux_tab_new_output">New output</string>
+	<!-- Content description of the bell icon beside a tmux tab's label: a program in the window rang the terminal bell while another tab was shown. -->
+	<string name="console_tmux_tab_bell">Bell</string>
 	<!-- Content description of the "+" button at the end of the console's tmux tab bar that opens a new tmux window. -->
 	<string name="console_tmux_new_window">New tmux window</string>
 	<!-- Accessibility label of the long press on a tab of the console's tmux tab bar, which opens a menu to rename or close the window. -->

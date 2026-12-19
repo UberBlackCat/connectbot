@@ -1380,6 +1380,7 @@ fun ConsoleScreen(
                     onCloseWindowRequest = { tmuxWindowToClose = it },
                     onNewWindow = viewModel::newTmuxWindow,
                     directories = tmux.directories,
+                    marks = tmux.tabMarks,
                 )
             }
             if (automationState.running || automationState.error != null) {

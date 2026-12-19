@@ -37,6 +37,7 @@ import org.connectbot.shellintegration.ShellIntegrationState
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
 import org.connectbot.tmux.TmuxWindow
+import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -66,6 +67,7 @@ class ConsoleViewModelTmuxTest {
     private val session = mock(TmuxControlSession::class.java)
     private val windows = MutableStateFlow<List<TmuxWindow>>(emptyList())
     private val shown = MutableStateFlow<TmuxWindowId?>(null)
+    private val activity = MutableStateFlow<Map<TmuxWindowId, TmuxWindowActivity>>(emptyMap())
     private val shownRequests = mutableListOf<TmuxWindowId?>()
 
     @Before
@@ -79,6 +81,7 @@ class ConsoleViewModelTmuxTest {
         `when`(savedStateHandle.get<String>("hostId")).thenReturn(EntityIds.NONE.toString())
         `when`(session.windows).thenReturn(windows)
         `when`(session.shownWindow).thenReturn(shown)
+        `when`(session.activity).thenReturn(activity)
         // Like the engine: the shown window is whatever the app asked for last.
         doAnswer { invocation ->
             val window = invocation.arguments[0] as TmuxWindowId?
@@ -503,6 +506,31 @@ class ConsoleViewModelTmuxTest {
         assertEquals(TmuxWindowId(0), viewModel.uiState.value.tmux?.selectedWindow)
     }
 
+    @Test
+    fun tabsShowWhatHappenedInWindowsThatAreNotInView() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0), window(1), window(2))
+        val viewModel = viewModel(host)
+
+        activity.value = mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT, TmuxWindowId(2) to TmuxWindowActivity.BELL)
+        advanceUntilIdle()
+        assertEquals(
+            mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT, TmuxWindowId(2) to TmuxWindowActivity.BELL),
+            viewModel.uiState.value.tmux?.tabMarks,
+        )
+
+        // Output in the window in view, reported before the engine saw the switch, marks no tab.
+        viewModel.selectTmuxWindow(TmuxWindowId(2))
+        advanceUntilIdle()
+        assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT), viewModel.uiState.value.tmux?.tabMarks)
+
+        // The engine clears the mark of the window it shows; leaving the tab does not bring it back.
+        activity.value = mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT)
+        viewModel.selectTmuxWindow(TmuxWindowId(0))
+        advanceUntilIdle()
+        assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT), viewModel.uiState.value.tmux?.tabMarks)
+    }
+
     /** A second engine whose shown window is whatever the app asked for last. */
     private class FakeSession {
         val session: TmuxControlSession = mock(TmuxControlSession::class.java)
@@ -513,6 +541,7 @@ class ConsoleViewModelTmuxTest {
         init {
             `when`(session.windows).thenReturn(windows)
             `when`(session.shownWindow).thenReturn(shown)
+            `when`(session.activity).thenReturn(MutableStateFlow(emptyMap()))
             doAnswer { invocation ->
                 val window = invocation.arguments[0] as TmuxWindowId?
                 shownRequests += window

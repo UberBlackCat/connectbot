@@ -42,6 +42,7 @@ import org.connectbot.data.entity.TelnetEchoMode
 import org.connectbot.data.entity.TelnetNegotiationMode
 import org.connectbot.data.entity.TelnetNewlinePolicy
 import org.connectbot.data.entity.TelnetNonBinaryPolicy
+import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.sshlib.AlgorithmCategory
 import org.connectbot.sshlib.SshCryptoPolicy
@@ -484,6 +485,43 @@ class HostEditorViewModelTest {
         verify(repository).saveHost(hostCaptor.capture() ?: Host())
         assertEquals(true, hostCaptor.value.tmuxControlMode)
         assertEquals("work", hostCaptor.value.tmuxSessionName)
+    }
+
+    @Test
+    fun tmuxBackgroundWindowsLoadAndSave() = runTest {
+        val hostId = UUID(0, 45)
+        val existingHost = Host(
+            id = hostId,
+            nickname = "tmux",
+            protocol = "ssh",
+            username = "test",
+            hostname = "example.com",
+            tmuxControlMode = true,
+            tmuxBackgroundWindows = TmuxBackgroundWindows.SHOWN_ONLY,
+        )
+        `when`(repository.findHostById(hostId)).thenReturn(existingHost)
+        `when`(repository.saveHost(any(Host::class.java) ?: Host())).thenAnswer { it.arguments[0] as Host }
+
+        val viewModel = createViewModel(hostId)
+        advanceUntilIdle()
+        assertEquals(TmuxBackgroundWindows.SHOWN_ONLY, viewModel.uiState.value.tmuxBackgroundWindows)
+        // An unrelated edit keeps the choice.
+        viewModel.updatePort("2222")
+        assertTrue(viewModel.saveHost())
+
+        viewModel.updateTmuxBackgroundWindows(TmuxBackgroundWindows.LIVE)
+        assertTrue(viewModel.uiState.value.hasUnsavedChanges)
+        assertTrue(viewModel.saveHost())
+
+        val hostCaptor = ArgumentCaptor.forClass(Host::class.java)
+        verify(repository, times(2)).saveHost(hostCaptor.capture() ?: Host())
+        assertEquals(listOf(TmuxBackgroundWindows.SHOWN_ONLY, TmuxBackgroundWindows.LIVE), hostCaptor.allValues.map { it.tmuxBackgroundWindows })
+    }
+
+    @Test
+    fun newHostsKeepBackgroundWindowsLive() {
+        assertEquals(TmuxBackgroundWindows.LIVE, Host().tmuxBackgroundWindows)
+        assertEquals(TmuxBackgroundWindows.LIVE, HostEditorUiState().tmuxBackgroundWindows)
     }
 
     @Test

@@ -86,6 +86,7 @@ import java.util.UUID
  * - Version 21: Store automatic Mosh locale selection as an empty string (AutoMigration)
  * - Version 22: Distinguish an explicit Default cryptographic policy from inheritance (AutoMigration)
  * - Version 23: Added per-host tmux control mode switch and session name (AutoMigration)
+ * - Version 24: Added per-host choice of live tmux background windows, defaulting to live (AutoMigration)
  * - Future versions: Use Room AutoMigration when possible for simple schema changes
  *
  * Security Considerations:
@@ -107,7 +108,7 @@ import java.util.UUID
         KeyboardMacro::class,
         KeyboardSettings::class,
     ],
-    version = 23,
+    version = 24,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -128,6 +129,7 @@ import java.util.UUID
         AutoMigration(from = 20, to = 21, spec = ConnectBotDatabase.LocaleMigration::class),
         AutoMigration(from = 21, to = 22),
         AutoMigration(from = 22, to = 23),
+        AutoMigration(from = 23, to = 24),
     ],
 )
 @TypeConverters(Converters::class)

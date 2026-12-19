@@ -53,6 +53,7 @@ import kotlinx.coroutines.runBlocking
 import org.connectbot.data.EntityIds
 import org.connectbot.data.HostRepository
 import org.connectbot.data.entity.Host
+import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.connectbot.ui.screens.hosteditor.HostEditorScreen
 import org.connectbot.ui.theme.ConnectBotTheme
 import org.connectbot.util.HostConstants
@@ -487,6 +488,26 @@ class HostEditorScreenTest {
     }
 
     @Test
+    fun tmuxBackgroundWindowsAreChosenOnlyInControlMode() {
+        navigateToHostEditorScreen(EntityIds.NONE)
+        val activity = composeTestRule.activity
+        val live = activity.getString(R.string.hostpref_tmux_background_windows_live)
+        val shownOnly = activity.getString(R.string.hostpref_tmux_background_windows_shown_only)
+        composeTestRule.onNodeWithTag("tmux_background_windows_field").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("tmux_control_mode_preference").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("tmux_background_windows_field").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText(live).assertIsDisplayed()
+        composeTestRule.onNodeWithText(activity.getString(R.string.hostpref_tmux_background_windows_title)).performClick()
+        composeTestRule.onNodeWithText(shownOnly).performClick()
+        composeTestRule.onNodeWithText(shownOnly).assertIsDisplayed()
+        composeTestRule.onNodeWithText(live).assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("tmux_control_mode_preference").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("tmux_background_windows_field").assertDoesNotExist()
+    }
+
+    @Test
     fun tmuxControlModeNeedsAShellSessionAndSsh() {
         navigateToHostEditorScreen(EntityIds.NONE)
         val activity = composeTestRule.activity
@@ -503,12 +524,14 @@ class HostEditorScreenTest {
     @Test
     fun tmuxSettingsOfAnExistingHostAreShown() {
         val host = runBlocking {
-            repository.saveHost(Host(id = UUID(0, 43), nickname = "tmux host", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work"))
+            repository.saveHost(Host(id = UUID(0, 43), nickname = "tmux host", username = "test", hostname = "example.com", tmuxControlMode = true, tmuxSessionName = "work", tmuxBackgroundWindows = TmuxBackgroundWindows.SHOWN_ONLY))
         }
         navigateToHostEditorScreen(host.id)
         composeTestRule.waitUntil(timeoutMillis = 5_000) {
             composeTestRule.onAllNodesWithText("tmux host").fetchSemanticsNodes().isNotEmpty()
         }
         composeTestRule.onNodeWithTag("tmux_session_field").performScrollTo().assert(hasText("work"))
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.hostpref_tmux_background_windows_shown_only))
+            .performScrollTo().assertIsDisplayed()
     }
 }

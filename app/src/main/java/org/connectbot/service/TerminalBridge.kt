@@ -583,6 +583,8 @@ class TerminalBridge {
                 enqueueTransportOperation(TransportOperation.WriteData(data, keyboard = true), semanticInputConnection)
             },
             onBell = {
+                // The tmux session marks the tab of a window that rang while not shown.
+                (transport as? TmuxWindowTransport)?.onBell()
                 manager.onBell(tmuxHostBridge ?: this)
             },
             onResize = {

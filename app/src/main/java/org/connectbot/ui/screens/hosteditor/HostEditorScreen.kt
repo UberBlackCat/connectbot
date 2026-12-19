@@ -87,6 +87,7 @@ import org.connectbot.data.entity.TelnetEchoMode
 import org.connectbot.data.entity.TelnetNegotiationMode
 import org.connectbot.data.entity.TelnetNewlinePolicy
 import org.connectbot.data.entity.TelnetNonBinaryPolicy
+import org.connectbot.data.entity.TmuxBackgroundWindows
 import org.connectbot.data.keyboard.KeyboardDraft
 import org.connectbot.sshlib.SshCryptoPolicy
 import org.connectbot.ui.PreviewScreen
@@ -166,6 +167,7 @@ fun HostEditorScreen(
         onQuickDisconnectChange = viewModel::updateQuickDisconnect,
         onTmuxControlModeChange = viewModel::updateTmuxControlMode,
         onTmuxSessionNameChange = viewModel::updateTmuxSessionName,
+        onTmuxBackgroundWindowsChange = viewModel::updateTmuxBackgroundWindows,
         onEditAutomation = { if (uiState.hostId == EntityIds.NONE) showDraftAutomation = true else onNavigateToAutomation(uiState.hostId) },
         keyboardContent = {
             HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
@@ -245,6 +247,7 @@ fun HostEditorScreenContent(
     onNavigateToKnownHosts: (UUID) -> Unit = {},
     onTmuxControlModeChange: (Boolean) -> Unit = {},
     onTmuxSessionNameChange: (String) -> Unit = {},
+    onTmuxBackgroundWindowsChange: (TmuxBackgroundWindows) -> Unit = {},
     reviewCryptoPolicy: Boolean = false,
 ) {
     val coroutineScope = rememberCoroutineScope()
@@ -438,7 +441,7 @@ fun HostEditorScreenContent(
                             onIpVersionSelect = onIpVersionChange,
                             modifier = Modifier.padding(top = 8.dp),
                         )
-                        TelnetOptionSelector(
+                        HostOptionSelector(
                             label = stringResource(R.string.telnet_echo_title),
                             summary = stringResource(R.string.telnet_echo_summary),
                             value = uiState.telnetEchoMode,
@@ -449,7 +452,7 @@ fun HostEditorScreenContent(
                             ),
                             onSelect = onTelnetEchoModeChange,
                         )
-                        TelnetOptionSelector(
+                        HostOptionSelector(
                             label = stringResource(R.string.telnet_negotiation_title),
                             summary = stringResource(R.string.telnet_negotiation_summary),
                             value = uiState.telnetNegotiationMode,
@@ -459,7 +462,7 @@ fun HostEditorScreenContent(
                             ),
                             onSelect = onTelnetNegotiationModeChange,
                         )
-                        TelnetOptionSelector(
+                        HostOptionSelector(
                             label = stringResource(R.string.telnet_nonbinary_title),
                             summary = stringResource(R.string.telnet_nonbinary_summary),
                             value = uiState.telnetNonBinaryPolicy,
@@ -469,7 +472,7 @@ fun HostEditorScreenContent(
                             ),
                             onSelect = onTelnetNonBinaryPolicyChange,
                         )
-                        TelnetOptionSelector(
+                        HostOptionSelector(
                             label = stringResource(R.string.telnet_newline_title),
                             summary = stringResource(R.string.telnet_newline_summary),
                             value = uiState.telnetNewlinePolicy,
@@ -715,6 +718,17 @@ fun HostEditorScreenContent(
                             .padding(top = 8.dp)
                             .testTag("tmux_session_field"),
                         singleLine = true,
+                    )
+                    HostOptionSelector(
+                        label = stringResource(R.string.hostpref_tmux_background_windows_title),
+                        summary = stringResource(R.string.hostpref_tmux_background_windows_summary),
+                        value = uiState.tmuxBackgroundWindows,
+                        options = listOf(
+                            TmuxBackgroundWindows.LIVE to stringResource(R.string.hostpref_tmux_background_windows_live),
+                            TmuxBackgroundWindows.SHOWN_ONLY to stringResource(R.string.hostpref_tmux_background_windows_shown_only),
+                        ),
+                        onSelect = onTmuxBackgroundWindowsChange,
+                        modifier = Modifier.testTag("tmux_background_windows_field"),
                     )
                 }
             }
@@ -1594,18 +1608,19 @@ private fun HostEditorScreenPreview() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun <T> TelnetOptionSelector(
+private fun <T> HostOptionSelector(
     label: String,
     summary: String,
     value: T,
     options: List<Pair<T, String>>,
     onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(
         expanded = expanded,
         onExpandedChange = { expanded = it },
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        modifier = modifier.fillMaxWidth().padding(top = 8.dp),
     ) {
         OutlinedTextField(
             value = options.first { it.first == value }.second,

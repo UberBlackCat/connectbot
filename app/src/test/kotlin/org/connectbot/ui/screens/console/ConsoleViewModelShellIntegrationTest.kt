@@ -82,6 +82,7 @@ class ConsoleViewModelShellIntegrationTest {
         `when`(savedStateHandle.get<String>("hostId")).thenReturn(EntityIds.NONE.toString())
         `when`(session.windows).thenReturn(windows)
         `when`(session.shownWindow).thenReturn(shown)
+        `when`(session.activity).thenReturn(MutableStateFlow(emptyMap()))
         doAnswer {
             shown.value = it.arguments[0] as TmuxWindowId?
             null
