@@ -27,12 +27,13 @@ object TmuxCommands {
 
     /**
      * Output fields of [paneState], separated by tabs. tmux 3.6 has no format for
-     * bracketed paste mode, so that mode cannot be read back.
+     * bracketed paste or focus reporting, so those modes cannot be read back.
      */
     const val PANE_STATE_FORMAT = "#{pane_id}\t#{window_id}\t#{pane_active}\t#{pane_width}\t#{pane_height}\t" +
         "#{cursor_x}\t#{cursor_y}\t#{cursor_flag}\t#{alternate_on}\t#{alternate_saved_x}\t#{alternate_saved_y}\t" +
         "#{scroll_region_upper}\t#{scroll_region_lower}\t#{insert_flag}\t#{keypad_cursor_flag}\t#{keypad_flag}\t" +
-        "#{wrap_flag}\t#{mouse_any_flag}\t#{mouse_sgr_flag}\t#{pane_in_mode}"
+        "#{wrap_flag}\t#{mouse_any_flag}\t#{mouse_sgr_flag}\t#{pane_in_mode}\t" +
+        "#{mouse_standard_flag}\t#{mouse_button_flag}\t#{mouse_all_flag}\t#{mouse_utf8_flag}\t#{origin_flag}"
 
     /** Session name used when a host does not set one. */
     const val DEFAULT_SESSION_NAME = "main"
@@ -104,12 +105,14 @@ object TmuxCommands {
     }
 
     /**
-     * Captures a pane with escape sequences, starting [historyLines] above the visible area.
-     * With [alternate], the screen that is not currently shown is captured.
+     * Captures a pane with escape sequences, one line per row, starting [historyLines]
+     * above the visible area. With [alternate], the main screen saved while the pane
+     * shows its alternate screen is captured; tmux answers with an error when the pane
+     * is not on its alternate screen.
      */
     fun capturePane(pane: TmuxPaneId, historyLines: Int, alternate: Boolean = false) = buildString {
-        append("capture-pane -p -e -q -N")
-        if (alternate) append(" -a")
+        append("capture-pane -p -e")
+        append(if (alternate) " -N -a" else " -q -N")
         append(" -t $pane")
         if (historyLines > 0) append(" -S -$historyLines")
     }

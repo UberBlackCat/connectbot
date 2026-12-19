@@ -91,7 +91,7 @@ class TmuxControlClient(private val write: suspend (ByteArray) -> Unit) {
         },
     )
 
-    /** See [TmuxControlParser.notificationsInsideBlocks]; turn off for tmux 3.8 or later. */
+    /** See [TmuxControlParser.notificationsInsideBlocks]; off unless a tmux 3.8 development build needs it. */
     var notificationsInsideBlocks: Boolean
         get() = parser.notificationsInsideBlocks
         set(value) {

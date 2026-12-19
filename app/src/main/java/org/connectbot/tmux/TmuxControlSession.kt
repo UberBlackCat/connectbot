@@ -80,6 +80,9 @@ class TmuxControlSession internal constructor(
         class Show(val window: TmuxWindowId?) : Event
 
         class Resize(val window: TmuxWindowId, val columns: Int, val rows: Int) : Event
+
+        /** Captures the next window of [pendingCaptures]; at most one is queued at a time. */
+        data object CaptureNext : Event
     }
 
     private class Size(val columns: Int, val rows: Int)
@@ -99,6 +102,14 @@ class TmuxControlSession internal constructor(
 
         /** Pane size of the last capture; a different size means tmux reflowed the screen. */
         var capturedSize: Pair<Int, Int>? = null
+
+        /**
+         * Whether the terminal had reported as many rows as the pane had at the last
+         * capture. Then terminal and tmux move the same rows between screen and history
+         * when they are resized, and a resized pane needs only its screen again. Unknown
+         * (no size reported yet) counts as different.
+         */
+        var capturedRowsMatch = false
     }
 
     private val events = Channel<Event>(Channel.UNLIMITED)
@@ -107,6 +118,13 @@ class TmuxControlSession internal constructor(
     private val entries = ConcurrentHashMap<TmuxWindowId, Entry>()
     private val sizes = HashMap<TmuxWindowId, Size>()
     private var shown: TmuxWindowId? = null
+
+    /** Windows whose history is still to be captured, handled one per [Event.CaptureNext]. */
+    private val pendingCaptures = LinkedHashSet<Entry>()
+
+    /** The window last asked for by [showWindow], set at once so that [capture] can serve it first. */
+    @Volatile
+    private var wantedShown: TmuxWindowId? = null
 
     /** Structural notifications up to this sequence are reflected in the last window list. */
     private var structureFloor = 0L
@@ -141,6 +159,7 @@ class TmuxControlSession internal constructor(
 
     /** Shows [window] in the app, or no window. Only the shown window takes this client's size. */
     fun showWindow(window: TmuxWindowId?) {
+        wantedShown = window
         events.trySend(Event.Show(window))
     }
 
@@ -202,6 +221,8 @@ class TmuxControlSession internal constructor(
 
             is Event.Show -> show(event.window)
 
+            is Event.CaptureNext -> captureNext()
+
             is Event.Resize -> {
                 sizes[event.window] = Size(event.columns, event.rows)
                 if (shown == event.window && entries.containsKey(event.window)) {
@@ -253,7 +274,9 @@ class TmuxControlSession internal constructor(
                 val pane = TmuxLayout.parse(notification.layout)?.panes()?.firstOrNull { it.pane == entry.activePane }
                 when {
                     pane == null -> refreshActivePane(entry)
-                    entry.capturedSize != null && entry.capturedSize != (pane.width to pane.height) -> capture(listOf(entry))
+
+                    entry.capturedSize != null && entry.capturedSize != (pane.width to pane.height) ->
+                        capture(entry, withHistory = !entry.capturedRowsMatch)
                 }
             }
 
@@ -346,24 +369,60 @@ class TmuxControlSession internal constructor(
     }
 
     /**
-     * Replaces what the window bridges of [targets] show with the visible screen of
-     * their active panes. Output tmux sent before a capture is part of it and dropped.
+     * Replaces what the window bridges of [targets] show with the history, screens and
+     * modes of their active panes. The shown window is captured at once; the others are
+     * captured one per event, so the output, window switches and resizes tmux and the
+     * console sent meanwhile are handled in between and a long history in another
+     * window holds back the shown one for at most one capture.
      */
     private suspend fun capture(targets: List<Entry>) {
         if (targets.isEmpty()) return
-        val panes = targets.map { it.activePane }
-        val commands = targets.zip(panes).flatMap { (entry, pane) ->
-            listOf(TmuxCommands.capturePane(pane, historyLines = 0), TmuxCommands.paneState(entry.id))
-        }
-        val replies = client.send(commands).map { it.await() }
-        targets.forEachIndexed { i, entry ->
-            val content = replies[2 * i]
-            if (entries[entry.id] !== entry || entry.activePane != panes[i] || !content.result.success) return@forEachIndexed
-            val state = parsePanes(replies[2 * i + 1].result).firstOrNull { it.pane == panes[i] }
+        val first = targets.firstOrNull { it.id == wantedShown } ?: targets.first()
+        capture(first, withHistory = true)
+        val queueWasEmpty = pendingCaptures.isEmpty()
+        pendingCaptures += targets.filter { it !== first }
+        if (queueWasEmpty && pendingCaptures.isNotEmpty()) events.trySend(Event.CaptureNext)
+    }
+
+    private suspend fun captureNext() {
+        pendingCaptures.removeAll { entries[it.id] !== it }
+        val next = pendingCaptures.firstOrNull { it.id == wantedShown } ?: pendingCaptures.firstOrNull() ?: return
+        capture(next, withHistory = true)
+        if (pendingCaptures.isNotEmpty()) events.trySend(Event.CaptureNext)
+    }
+
+    /**
+     * Captures one window, with up to [HISTORY_LINES] rows of history when [withHistory]
+     * (replacing the scrollback), else only its screen (keeping the scrollback). Output
+     * tmux sent before the screen capture is part of it and dropped. tmux answers each
+     * command of the batch on its own, so the batch is taken again when it does not fit
+     * together: tmux sent notifications between the capture and the pane state (cursor
+     * and modes would already include output that follows the capture), or the saved
+     * main screen, which exists exactly while the alternate screen is on, disagrees
+     * with the reported state.
+     */
+    private suspend fun capture(entry: Entry, withHistory: Boolean) {
+        if (withHistory) pendingCaptures.remove(entry)
+        for (attempt in 1..CAPTURE_ATTEMPTS) {
+            val pane = entry.activePane
+            val commands = listOf(
+                TmuxCommands.capturePane(pane, historyLines = 0, alternate = true),
+                TmuxCommands.capturePane(pane, if (withHistory) HISTORY_LINES else 0),
+                TmuxCommands.paneState(entry.id),
+            )
+            val (saved, content, stateReply) = client.send(commands).map { it.await() }
+            if (entries[entry.id] !== entry || entry.activePane != pane || !content.result.success) return
+            val state = parsePanes(stateReply.result).firstOrNull { it.pane == pane }
+            val consistent = stateReply.notificationsBefore == content.notificationsBefore &&
+                (state == null || state.modes.alternateOn == saved.result.success)
+            if (!consistent && attempt < CAPTURE_ATTEMPTS) continue
             entry.outputFloor = content.notificationsBefore
             entry.filter = TmuxPassthroughFilter()
             entry.capturedSize = state?.let { it.width to it.height }
-            entry.transport.deliver(screen(content.result.lines, state))
+            entry.capturedRowsMatch = state != null && state.height == sizes[entry.id]?.rows
+            val savedMain = if (saved.result.success) saved.result.lines else emptyList()
+            entry.transport.deliver(screen(content.result.lines, savedMain, state, withHistory))
+            return
         }
     }
 
@@ -417,10 +476,41 @@ class TmuxControlSession internal constructor(
         val cursorX: Int,
         val cursorY: Int,
         val cursorVisible: Boolean,
+        val modes: PaneModes = PaneModes(),
+    )
+
+    /** Terminal modes of a pane as `list-panes` reports them; rows are counted from 0. */
+    internal data class PaneModes(
+        val alternateOn: Boolean = false,
+        val alternateSavedX: Int = 0,
+        val alternateSavedY: Int = 0,
+        /** Scroll region, or null for the whole screen. */
+        val scrollRegion: IntRange? = null,
+        val insert: Boolean = false,
+        val applicationCursorKeys: Boolean = false,
+        val applicationKeypad: Boolean = false,
+        val wrap: Boolean = true,
+        val mouseStandard: Boolean = false,
+        val mouseButton: Boolean = false,
+        val mouseAll: Boolean = false,
+        val mouseUtf8: Boolean = false,
+        val mouseSgr: Boolean = false,
+        val origin: Boolean = false,
     )
 
     internal companion object {
         private const val ESC = "\u001b"
+
+        /**
+         * Rows of history above the visible screen copied into a window's scrollback.
+         * The concept asks for 3000, but termlib 0.4.0 keeps at most 1000 scrollback
+         * lines (`ScrollbackHistory(1000)` in `TerminalEmulatorImpl`, not configurable),
+         * so more would be dropped on arrival. Raise it once termlib takes a limit.
+         */
+        const val HISTORY_LINES = 1000
+
+        /** How often a window is captured when it switched screens during the capture. */
+        private const val CAPTURE_ATTEMPTS = 3
 
         /** Rows of [TmuxCommands.listWindows]. */
         fun parseWindows(result: TmuxCommandResult): List<WindowInfo> = result.textLines.mapNotNull { line ->
@@ -434,34 +524,119 @@ class TmuxControlSession internal constructor(
         fun parsePanes(result: TmuxCommandResult): List<PaneInfo> = result.textLines.mapNotNull { line ->
             val fields = line.split('\t')
             if (fields.size < 8) return@mapNotNull null
+            val height = fields[4].toIntOrNull() ?: return@mapNotNull null
             PaneInfo(
                 pane = TmuxPaneId.parse(fields[0]) ?: return@mapNotNull null,
                 window = TmuxWindowId.parse(fields[1]) ?: return@mapNotNull null,
                 active = fields[2] == "1",
                 width = fields[3].toIntOrNull() ?: return@mapNotNull null,
-                height = fields[4].toIntOrNull() ?: return@mapNotNull null,
+                height = height,
                 cursorX = fields[5].toIntOrNull() ?: 0,
                 cursorY = fields[6].toIntOrNull() ?: 0,
                 cursorVisible = fields[7] != "0",
+                modes = parseModes(fields, height),
+            )
+        }
+
+        private fun parseModes(fields: List<String>, height: Int): PaneModes {
+            fun flag(i: Int) = fields.getOrNull(i) == "1"
+            fun number(i: Int) = fields.getOrNull(i)?.toIntOrNull() ?: 0
+            val upper = number(11)
+            val lower = fields.getOrNull(12)?.toIntOrNull() ?: (height - 1)
+            return PaneModes(
+                alternateOn = flag(8),
+                alternateSavedX = number(9),
+                alternateSavedY = number(10),
+                scrollRegion = if (upper == 0 && lower >= height - 1) null else upper..lower,
+                insert = flag(13),
+                applicationCursorKeys = flag(14),
+                applicationKeypad = flag(15),
+                wrap = fields.getOrNull(16) != "0",
+                mouseSgr = flag(18),
+                mouseStandard = flag(20),
+                mouseButton = flag(21),
+                mouseAll = flag(22),
+                mouseUtf8 = flag(23),
+                origin = flag(24),
             )
         }
 
         /**
-         * Terminal input that replaces the screen with the captured [lines] and puts the
-         * cursor where tmux has it. A soft reset first drops modes left by an earlier pane.
+         * Terminal input that replaces the screen with a capture and puts the terminal
+         * into the pane's modes. [lines] holds the history rows, if any, followed by the
+         * rows of the screen the pane shows. With [withHistory] the scrollback is replaced
+         * by the history rows; else it is kept. On the alternate screen, [savedMain] is the
+         * main screen tmux keeps aside: it is drawn after the history, then the alternate
+         * screen is entered and drawn. The pane's rows always start at the top, however
+         * many rows the terminal has.
          */
-        fun screen(lines: List<ByteArray>, state: PaneInfo?): ByteArray {
+        fun screen(lines: List<ByteArray>, savedMain: List<ByteArray>, state: PaneInfo?, withHistory: Boolean = true): ByteArray {
             val out = ByteArrayOutputStream()
-            out.write("$ESC[!p$ESC[H$ESC[2J".encodeToByteArray())
-            lines.forEachIndexed { i, line ->
-                if (i > 0) out.write("\r\n".encodeToByteArray())
-                out.write(line)
+            fun text(value: String) = out.write(value.encodeToByteArray())
+            fun rows(rows: List<ByteArray>) = rows.forEachIndexed { i, row ->
+                if (i > 0) text("\r\n")
+                out.write(row)
+            }
+            // Leave an alternate screen of an earlier capture, then a soft reset drops its modes.
+            text("$ESC[?1049l$ESC[!p$ESC[H$ESC[2J")
+            if (withHistory) text("$ESC[3J")
+            val screenRows = minOf(state?.height ?: lines.size, lines.size)
+            val history = lines.subList(0, lines.size - screenRows)
+            if (history.isNotEmpty()) {
+                // A two-row scroll region at the top: every line feed on its second row moves
+                // the first row into the scrollback, without knowing the terminal's height.
+                text("$ESC[1;2r")
+                rows(history)
+                text("$ESC[0m\r\n\r\n$ESC[r")
+            }
+            val screen = lines.subList(lines.size - screenRows, lines.size)
+            if (state != null && state.modes.alternateOn) {
+                val modes = state.modes
+                rows(savedMain)
+                // Entering the alternate screen saves the cursor, as the program did on tmux.
+                text("$ESC[0m$ESC[${modes.alternateSavedY + 1};${modes.alternateSavedX + 1}H$ESC[?1049h$ESC[H")
+                rows(screen)
+            } else {
+                rows(screen)
             }
             if (state != null) {
-                out.write("$ESC[0m$ESC[${state.cursorY + 1};${state.cursorX + 1}H".encodeToByteArray())
-                if (!state.cursorVisible) out.write("$ESC[?25l".encodeToByteArray())
+                text("$ESC[0m")
+                text(modeSequences(state.modes))
+                text(cursorSequences(state))
             }
             return out.toByteArray()
+        }
+
+        /** Sets every mode of [modes], on or off, except the alternate screen and the cursor. */
+        fun modeSequences(modes: PaneModes): String = buildString {
+            fun mode(private: Boolean, number: Int, on: Boolean) {
+                append(ESC).append('[')
+                if (private) append('?')
+                append(number).append(if (on) 'h' else 'l')
+            }
+            mode(true, 1, modes.applicationCursorKeys)
+            append(ESC).append(if (modes.applicationKeypad) '=' else '>')
+            mode(false, 4, modes.insert)
+            mode(true, 7, modes.wrap)
+            // Turning one tracking mode off ends mouse tracking, so all go off before any goes on.
+            val tracking = listOf(1000 to modes.mouseStandard, 1002 to modes.mouseButton, 1003 to modes.mouseAll)
+            tracking.filterNot { it.second }.forEach { mode(true, it.first, false) }
+            tracking.filter { it.second }.forEach { mode(true, it.first, true) }
+            mode(true, 1005, modes.mouseUtf8)
+            mode(true, 1006, modes.mouseSgr)
+            val region = modes.scrollRegion
+            append(ESC).append('[')
+            if (region != null) append(region.first + 1).append(';').append(region.last + 1)
+            append('r')
+            mode(true, 6, modes.origin)
+        }
+
+        /** Puts the cursor where tmux has it; with origin mode, rows count from the scroll region. */
+        private fun cursorSequences(state: PaneInfo): String {
+            val top = if (state.modes.origin) state.modes.scrollRegion?.first ?: 0 else 0
+            val row = (state.cursorY - top).coerceAtLeast(0) + 1
+            val visible = if (state.cursorVisible) "$ESC[?25h" else "$ESC[?25l"
+            return "$ESC[$row;${state.cursorX + 1}H$visible"
         }
     }
 }

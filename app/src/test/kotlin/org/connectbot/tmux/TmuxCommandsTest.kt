@@ -54,7 +54,9 @@ class TmuxCommandsTest {
         assertEquals("refresh-client -C @4:100x30", TmuxCommands.windowSize(TmuxWindowId(4), 100, 30))
         assertEquals("refresh-client -C @4:", TmuxCommands.clearWindowSize(TmuxWindowId(4)))
         assertEquals("refresh-client -A '%7:off'", TmuxCommands.paneOutput(TmuxPaneId(7), TmuxCommands.PaneOutput.OFF))
-        assertEquals("capture-pane -p -e -q -N -a -t %1 -S -3000", TmuxCommands.capturePane(TmuxPaneId(1), 3000, alternate = true))
+        assertEquals("capture-pane -p -e -q -N -t %1 -S -1000", TmuxCommands.capturePane(TmuxPaneId(1), 1000))
+        // Without -q, tmux tells whether the pane is on its alternate screen.
+        assertEquals("capture-pane -p -e -N -a -t %1", TmuxCommands.capturePane(TmuxPaneId(1), 0, alternate = true))
     }
 
     @Test
@@ -84,6 +86,7 @@ class TmuxCommandsTest {
     @Test
     fun paneStateAsksOnlyForFormatsTmux36Knows() {
         assertFalse(TmuxCommands.PANE_STATE_FORMAT.contains("bracket"))
-        assertEquals(20, TmuxCommands.PANE_STATE_FORMAT.split('\t').size)
+        assertFalse(TmuxCommands.PANE_STATE_FORMAT.contains("focus"))
+        assertEquals(25, TmuxCommands.PANE_STATE_FORMAT.split('\t').size)
     }
 }

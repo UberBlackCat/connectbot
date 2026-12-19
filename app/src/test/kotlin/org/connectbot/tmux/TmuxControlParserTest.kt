@@ -201,18 +201,33 @@ class TmuxControlParserTest {
     }
 
     @Test
-    fun notificationInsideBlockIsDispatched() {
-        val r = parse("\u001bP1000p%begin 1 5 1\nline\n%window-add @4\n%end 1 5 1\n")
-        assertEquals(TmuxNotification.WindowAdd(TmuxWindowId(4)), r.events[0])
-        assertEquals(listOf("line"), (r.events[1] as TmuxCommandResult).textLines)
+    fun wellFormedNotificationsInsideBlockStayRows() {
+        // tmux 3.6 sends notifications only after %end, so these are pane content, e.g. a captured history.
+        val rows = listOf("row", "%window-add @5", "%layout-change @0 x", "%window-close @1", "%message hello", "%output %1 data")
+        val r = parse("\u001bP1000p%begin 1 5 1\n" + rows.joinToString("\n") + "\n%end 1 5 1\n")
+        assertEquals(listOf<Any>(r.results.single()), r.events)
+        assertEquals(rows, r.results.single().textLines)
     }
 
     @Test
-    fun notificationInsideBlockStaysOutputWhenDisabled() {
+    fun capturedRowsThatLookLikeProtocolStayInTheirBlock() {
+        val rows = listOf("%exit", "%end 2 5 1", "%end 1 5 0", "%error 1 5 0", "%output garbage", "%message", "%layout-change", "%begin 1 6 1")
+        val r = parse("\u001bP1000p%begin 1 5 1\n" + rows.joinToString("\n") + "\n%end 1 5 1\n%window-add @2\n")
+
+        assertEquals(rows, r.results.single().textLines)
+        assertTrue(r.results.single().success)
+        // The parser is still in control mode: %exit inside the block did not end it.
+        assertEquals(listOf<Any>(r.results.single(), TmuxNotification.WindowAdd(TmuxWindowId(2))), r.events)
+        assertEquals(0, r.left)
+    }
+
+    @Test
+    fun notificationsInsideBlocksCanBeTurnedOnForTmux38DevelopmentBuilds() {
         val recorder = Recorder()
-        TmuxControlParser(recorder, notificationsInsideBlocks = false)
-            .feed("\u001bP1000p%begin 1 5 1\n%output %1 not really\n%end 1 5 1\n".encodeToByteArray())
-        assertEquals(listOf("%output %1 not really"), recorder.results.single().textLines)
+        TmuxControlParser(recorder, notificationsInsideBlocks = true)
+            .feed("\u001bP1000p%begin 1 5 1\nrow\n%window-add @5\n%exit\n%end 1 5 1\n".encodeToByteArray())
+        assertEquals(TmuxNotification.WindowAdd(TmuxWindowId(5)), recorder.events[0])
+        assertEquals(listOf("row", "%exit"), recorder.results.single().textLines)
     }
 
     @Test

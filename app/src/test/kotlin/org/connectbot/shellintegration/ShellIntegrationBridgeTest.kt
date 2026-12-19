@@ -127,6 +127,8 @@ class ShellIntegrationBridgeTest {
         runCurrent()
         client.reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
         client.reply(PANE)
+        // Per window: saved main screen (none), history and screen, pane state.
+        client.noAlternateScreen()
         client.reply("screen")
         client.reply(PANE)
         val window = session.windows.value.single { it.id == TmuxWindowId(0) }.bridge
@@ -185,6 +187,15 @@ class ShellIntegrationBridgeTest {
     private fun TmuxControlClient.reply(vararg lines: String) {
         val number = replyNumber++
         for (line in listOf("%begin 1 $number 1", *lines, "%end 1 $number 1")) {
+            feed("$line\r\n".encodeToByteArray())
+            scheduler.runCurrent()
+        }
+    }
+
+    /** What tmux answers to `capture-pane -a` for a pane on its main screen. */
+    private fun TmuxControlClient.noAlternateScreen() {
+        val number = replyNumber++
+        for (line in listOf("%begin 1 $number 1", "no alternate screen", "%error 1 $number 1")) {
             feed("$line\r\n".encodeToByteArray())
             scheduler.runCurrent()
         }

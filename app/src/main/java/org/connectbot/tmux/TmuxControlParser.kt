@@ -45,14 +45,22 @@ class TmuxCommandResult(
  * The parser works on bytes, never on decoded strings, because pane output may
  * be invalid UTF-8.
  *
- * @param notificationsInsideBlocks tmux before 3.8 can send a notification
- * between `%begin` and `%end`. With this set, a line inside a block that looks
- * like a known notification is treated as one. Disable it for tmux 3.8 or later
- * so that command output starting with such a word stays command output.
+ * Everything between `%begin` and its matching `%end` or `%error` (same time,
+ * command number and flags) is command output that tmux relays verbatim, such as
+ * the rows of `capture-pane`, even when a line looks like a notification: released
+ * tmux, including 3.6, holds notifications back until the running command has
+ * finished, so they come after `%end`.
+ *
+ * @param notificationsInsideBlocks off by default. Development builds of tmux 3.8
+ * between commit d29aa12 ("Replace the notification system with events") and the fix
+ * for issue 5458 sent notifications inside blocks; with this set, a line inside a block
+ * that parses as a well-formed notification other than `%exit` is treated as one. Pane
+ * content that looks like a notification (for example `%window-close @1` in a captured
+ * history) is then misread, so only turn it on for such a build.
  */
 class TmuxControlParser(
     private val listener: Listener,
-    var notificationsInsideBlocks: Boolean = true,
+    var notificationsInsideBlocks: Boolean = false,
     private val maxLineBytes: Int = DEFAULT_MAX_LINE_BYTES,
 ) {
     interface Listener {
@@ -141,16 +149,18 @@ class TmuxControlParser(
         if (lines != null) {
             val guard = guardLine(bytes)
             when {
-                guard != null && guard.kind != "begin" && guard.number == blockNumber -> {
+                guard != null && guard.kind != "begin" && guard.time == blockTime &&
+                    guard.number == blockNumber && guard.flags == blockFlags -> {
                     blockLines = null
                     listener.onCommandResult(
                         TmuxCommandResult(blockTime, blockNumber, blockFlags, guard.kind == "end", lines),
                     )
                 }
 
-                notificationsInsideBlocks && isNotification(bytes) -> dispatchNotification(bytes)
-
-                else -> lines += bytes
+                else -> {
+                    val notification = if (notificationsInsideBlocks) notificationInsideBlock(bytes) else null
+                    if (notification != null) listener.onNotification(notification) else lines += bytes
+                }
             }
             return
         }
@@ -185,10 +195,23 @@ class TmuxControlParser(
         return Guard(parts[0], time, number, flags)
     }
 
-    private fun isNotification(bytes: ByteArray): Boolean {
-        if (bytes.isEmpty() || bytes[0] != PERCENT) return false
+    /**
+     * The notification [bytes] stands for when tmux could have sent it inside a block,
+     * else null. `%exit` always ends a block first, so inside one it is pane content.
+     */
+    private fun notificationInsideBlock(bytes: ByteArray): TmuxNotification? {
+        if (bytes.isEmpty() || bytes[0] != PERCENT) return null
         val nameEnd = bytes.indexOf(SPACE).let { if (it < 0) bytes.size else it }
-        return bytes.copyOfRange(1, nameEnd).decodeToString() in NOTIFICATIONS
+        if (bytes.copyOfRange(1, nameEnd).decodeToString() !in NOTIFICATIONS) return null
+        return when (val notification = parseNotification(bytes)) {
+            is TmuxNotification.Unknown, is TmuxNotification.Exit -> null
+            is TmuxNotification.Message -> notification.takeIf { it.text.isNotEmpty() }
+            is TmuxNotification.ConfigError -> notification.takeIf { it.text.isNotEmpty() }
+            is TmuxNotification.ClientDetached -> notification.takeIf { it.client.isNotEmpty() }
+            is TmuxNotification.PasteBufferChanged -> notification.takeIf { it.name.isNotEmpty() }
+            is TmuxNotification.PasteBufferDeleted -> notification.takeIf { it.name.isNotEmpty() }
+            else -> notification
+        }
     }
 
     private fun dispatchNotification(bytes: ByteArray) {

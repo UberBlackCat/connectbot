@@ -110,11 +110,7 @@ class TmuxControlSessionTest {
             listOf(
                 TmuxCommands.listWindows(),
                 TmuxCommands.paneState(),
-                TmuxCommands.capturePane(TmuxPaneId(0), 0),
-                TmuxCommands.paneState(TmuxWindowId(0)),
-                TmuxCommands.capturePane(TmuxPaneId(2), 0),
-                TmuxCommands.paneState(TmuxWindowId(1)),
-            ),
+            ) + captureCommands(0, 0) + captureCommands(2, 1),
             sent,
         )
         val windows = session.windows.value
@@ -133,9 +129,9 @@ class TmuxControlSessionTest {
         feed(lines.takeWhile { !it.decodeToString().startsWith("%exit") })
 
         val (first, second) = session.windows.value.map { emulatorText(it.bridge) }
-        // The visible screen comes first, with the cursor where tmux reported it (x 21, y 3).
-        assertTrue(first, first.startsWith("\u001b[!p\u001b[H\u001b[2Jecho first"))
-        assertTrue(first, "\u001b[0m\u001b[4;22H" in first)
+        // The captured screen comes first, with the cursor where tmux reported it (x 21, y 3).
+        assertTrue(first, first.startsWith("$RESET_SCREEN" + "echo first"))
+        assertTrue(first, "\u001b[4;22H\u001b[?25h" in first)
         assertTrue(first, "zero\r\n" in first)
         assertFalse(first, "two\r\n" in first)
         assertTrue(second, "two\r\n" in second)
@@ -232,6 +228,7 @@ class TmuxControlSessionTest {
         assertEquals(listOf("send-keys -H -t %2 6c 73 0d"), sent)
 
         feed("%window-pane-changed @1 %1")
+        noAlternateScreen()
         reply("captured")
         reply(pane(1, 1, active = true))
         sent.clear()
@@ -307,6 +304,23 @@ class TmuxControlSessionTest {
     }
 
     @Test
+    fun capturedRowsThatLookLikeNotificationsAreOnlyShown() = runTest(io) {
+        // @0's history holds protocol lines, e.g. from `cat` of a control mode log.
+        attachTwoWindows(screenZero = listOf("%layout-change @0 x", "%window-close @1", "%exit", "screen zero"))
+
+        // One batch per window and nothing else: no pane query for the "layout", no second capture.
+        assertEquals(
+            listOf(TmuxCommands.listWindows(), TmuxCommands.paneState()) + captureCommands(0, 0) + captureCommands(2, 1),
+            sent,
+        )
+        // Nothing was closed or ended; the rows are on @0's screen.
+        assertEquals(listOf(TmuxWindowId(0), TmuxWindowId(1)), session.windows.value.map { it.id })
+        assertFalse(window(1).bridge.isDisconnected)
+        assertNull(finished)
+        assertTrue("%layout-change @0 x\r\n%window-close @1\r\n%exit" in emulatorText(window(0).bridge))
+    }
+
+    @Test
     fun addedWindowGetsBridgeWithItsScreen() = runTest(io) {
         attachTwoWindows()
         sent.clear()
@@ -315,14 +329,17 @@ class TmuxControlSessionTest {
         assertEquals(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState(TmuxWindowId(2))), sent)
         reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh", "@1\t1\t0\tx\tx\tlogs", "@2\t2\t0\tx\tx\tnew")
         reply(pane(3, 2, active = true))
-        assertEquals(TmuxCommands.capturePane(TmuxPaneId(3), 0), sent[2])
+        assertEquals(captureCommands(3, 2), sent.drop(2))
+        noAlternateScreen()
         reply("new screen")
         reply(pane(3, 2, active = true, x = 4, y = 0))
 
         val added = session.windows.value.single { it.id == TmuxWindowId(2) }
         assertEquals("new", added.name)
         assertEquals(TmuxPaneId(3), added.activePane)
-        assertTrue(emulatorText(added.bridge).endsWith("new screen\u001b[0m\u001b[1;5H"))
+        val text = emulatorText(added.bridge)
+        assertTrue(text, text.startsWith(RESET_SCREEN + "new screen\u001b[0m"))
+        assertTrue(text, text.endsWith("\u001b[1;5H\u001b[?25h"))
     }
 
     @Test
@@ -337,13 +354,15 @@ class TmuxControlSessionTest {
         feed("%layout-change @1 a1de,60x20,0,0,1 a1de,60x20,0,0,1 *")
         assertEquals(listOf(TmuxCommands.paneState(TmuxWindowId(1))), sent)
         reply(pane(1, 1, active = true, width = 60, height = 20))
+        noAlternateScreen()
         reply("pane one")
         reply(pane(1, 1, active = true, width = 60, height = 20))
 
         assertEquals(TmuxPaneId(1), window(1).activePane)
         feed("%output %1 shown", "%output %2 gone")
         val text = emulatorText(window(1).bridge)
-        assertTrue(text, text.endsWith("pane one\u001b[0m\u001b[1;1Hshown"))
+        assertTrue(text, (RESET_SCREEN + "pane one\u001b[0m") in text)
+        assertTrue(text, text.endsWith("\u001b[1;1H\u001b[?25hshown"))
     }
 
     @Test
@@ -354,8 +373,73 @@ class TmuxControlSessionTest {
         feed("%layout-change @0 b25d,80x24,0,0,0 b25d,80x24,0,0,0 *")
         assertEquals(emptyList<String>(), sent)
 
+        // The terminal had reported no size when @0 was captured, so whether it holds the rows
+        // tmux now pulls from the history onto the screen is unknown: history and screen again.
+        session.onWindowResized(TmuxWindowId(0), 60, 20)
         feed("%layout-change @0 a1dd,60x20,0,0,0 a1dd,60x20,0,0,0 *")
-        assertEquals(listOf(TmuxCommands.capturePane(TmuxPaneId(0), 0), TmuxCommands.paneState(TmuxWindowId(0))), sent)
+        assertEquals(captureCommands(0, 0), sent)
+        noAlternateScreen()
+        reply("small")
+        reply(pane(0, 0, active = true, width = 60, height = 20))
+
+        // Now terminal and pane had 20 rows: both move the same rows on a resize (keyboard shown
+        // or hidden, rotation), so only the screen is taken again and the scrollback stays.
+        sent.clear()
+        session.onWindowResized(TmuxWindowId(0), 80, 24)
+        feed("%layout-change @0 b25d,80x24,0,0,0 b25d,80x24,0,0,0 *")
+        assertEquals(captureCommands(0, 0, history = 0), sent)
+        noAlternateScreen()
+        reply("resized")
+        reply(pane(0, 0, active = true))
+        val text = emulatorText(window(0).bridge)
+        val recapture = text.substring(text.lastIndexOf("\u001b[?1049l"))
+        assertTrue(recapture, recapture.startsWith("\u001b[?1049l\u001b[!p\u001b[H\u001b[2Jresized\u001b[0m"))
+    }
+
+    @Test
+    fun historyIsPushedIntoTheScrollbackSoTheScreenStartsAtTheTop() {
+        val lines = listOf("h1", "h2", "h3", "s1", "s2").map { it.encodeToByteArray() }
+        val state = TmuxControlSession.PaneInfo(TmuxPaneId(0), TmuxWindowId(0), true, 80, 2, 0, 1, true)
+
+        // However tall the terminal is: in a two-row region at the top, h1 leaves for the scrollback
+        // at the second line feed, h2 and h3 at the two after the last row; then the pane's rows start at row 1.
+        val text = TmuxControlSession.screen(lines, emptyList(), state).decodeToString()
+        assertTrue(text, text.startsWith(RESET_SCREEN + "\u001b[1;2rh1\r\nh2\r\nh3\u001b[0m\r\n\r\n\u001b[rs1\r\ns2\u001b[0m"))
+        assertTrue(text, text.endsWith("\u001b[2;1H\u001b[?25h"))
+
+        // Without history, nothing is pushed and the scrollback is kept.
+        val screenOnly = TmuxControlSession.screen(lines.takeLast(2), emptyList(), state, withHistory = false).decodeToString()
+        assertTrue(screenOnly, screenOnly.startsWith("\u001b[?1049l\u001b[!p\u001b[H\u001b[2Js1\r\ns2\u001b[0m"))
+    }
+
+    @Test
+    fun otherWindowsAreCapturedBetweenTheEventsTheyWouldHoldBack() = runTest(io) {
+        feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        session.start()
+        runCurrent()
+        reply(
+            "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
+            "@1\t1\t0\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tlogs",
+            "@2\t2\t0\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tbuild",
+        )
+        reply(pane(0, 0, active = true), pane(1, 1, active = true), pane(2, 2, active = true))
+        noAlternateScreen()
+        reply("zero")
+        reply(pane(0, 0, active = true))
+        // @1's batch is out; meanwhile the shown window gets output and its size.
+        assertEquals(captureCommands(1, 1), sent.takeLast(3))
+        feed("%output %0 live")
+        session.onWindowResized(TmuxWindowId(0), 100, 30)
+        session.showWindow(TmuxWindowId(0))
+        runCurrent()
+        sent.clear()
+        noAlternateScreen()
+        reply("one")
+        reply(pane(1, 1, active = true))
+
+        // Both are handled before @2's batch goes out.
+        assertTrue(emulatorText(window(0).bridge).endsWith("live"))
+        assertEquals(listOf("refresh-client -C @0:100x30") + captureCommands(2, 2), sent)
     }
 
     @Test
@@ -394,7 +478,209 @@ class TmuxControlSessionTest {
         assertTrue(bridges.all { it.isDisconnected })
     }
 
-    private fun TestScope.attachTwoWindows(beforeCapture: TestScope.() -> Unit = {}) {
+    @Test
+    fun historyGoesAboveTheScreenInOrderWithItsColours() = runTest(io) {
+        val lines = transcriptLines("engine_attach_history")
+        session.start()
+        feed(lines.takeWhile { !it.decodeToString().startsWith("%exit") })
+
+        // Window 0 ran `seq 1 5000`: the capture is the last 1000 history rows, then the 24 screen rows.
+        val text = emulatorText(window(0).bridge)
+        assertTrue(text, text.startsWith(RESET_SCREEN))
+        // History rows go through the two-row region into the scrollback, then the screen from the top.
+        val pushed = text.removePrefix(RESET_SCREEN + "\u001b[1;2r")
+        val historyRows = pushed.substringBefore("\u001b[0m\r\n\r\n\u001b[r").split("\r\n")
+        assertEquals(TmuxControlSession.HISTORY_LINES, historyRows.size)
+        val screenRows = pushed.substringAfter("\u001b[0m\r\n\r\n\u001b[r").substringBefore("\u001b[0m").split("\r\n")
+        assertEquals(24, screenRows.size)
+        val rows = (historyRows + screenRows).map { it.trimEnd() }
+        // tmux captured 3977..5000 and the prompt: every number once, in order, none missing.
+        val numbers = rows.mapNotNull { it.toIntOrNull() }
+        assertEquals((numbers.first()..5000).toList(), numbers)
+        assertEquals(5000 - TmuxControlSession.HISTORY_LINES - 24 + 2, numbers.first())
+        assertTrue(rows.last(), rows.last().endsWith("%"))
+
+        // Window 1: colours of history rows survive as SGR sequences.
+        val alternate = emulatorText(window(1).bridge)
+        assertTrue(alternate, "\u001b[31mred\u001b[39m" in alternate.substringBefore("\u001b[?1049h"))
+    }
+
+    @Test
+    fun alternateScreenIsRestoredAboveTheMainScreenAndItsHistory() = runTest(io) {
+        val lines = transcriptLines("engine_attach_history")
+        session.start()
+        feed(lines.takeWhile { !it.decodeToString().startsWith("%exit") })
+
+        // Window 1 shows `less` on the alternate screen; seq 1 30 is in its main screen and history.
+        val text = emulatorText(window(1).bridge)
+        val main = text.removePrefix(RESET_SCREEN).substringBefore("\u001b[0m\u001b[")
+        val alternate = text.substringAfter("\u001b[?1049h\u001b[H")
+        assertTrue(main, "seq 1 100 | less" in main)
+        val mainRows = main.replace(Regex("\u001b\\[[0-9;]*[A-Za-z]"), "\n").split(Regex("\r?\n")).map { it.trim() }
+        assertTrue(main, mainRows.containsAll((1..30).map { "$it" }))
+        // The main screen is left with the cursor tmux saved for it (row 24, column 1).
+        assertTrue(text, "\u001b[0m\u001b[24;1H\u001b[?1049h\u001b[H" in text)
+        // less: application cursor keys and keypad on, its pager screen drawn on the alternate screen.
+        val altRows = alternate.substringBefore("\u001b[0m\u001b[?1h").split("\r\n").map { it.trimEnd() }
+        assertEquals(24, altRows.size)
+        assertEquals((1..23).map { "$it" }, altRows.take(23))
+        assertTrue(alternate, "\u001b[?1h\u001b=" in alternate)
+        // Output after the capture (less scrolling one line on `j`) follows the restored screen.
+        assertTrue(alternate, alternate.endsWith("\u001b[24;2H\u001b[?25h\r\u001b[K24\r\n:\u001b[K"))
+    }
+
+    @Test
+    fun everyPaneModeMapsToItsEscapeSequence() {
+        val off = TmuxControlSession.modeSequences(TmuxControlSession.PaneModes())
+        assertEquals("\u001b[?1l\u001b>\u001b[4l\u001b[?7h\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1005l\u001b[?1006l\u001b[r\u001b[?6l", off)
+
+        val on = mapOf(
+            TmuxControlSession.PaneModes(applicationCursorKeys = true) to ("\u001b[?1l" to "\u001b[?1h"),
+            TmuxControlSession.PaneModes(applicationKeypad = true) to ("\u001b>" to "\u001b="),
+            TmuxControlSession.PaneModes(insert = true) to ("\u001b[4l" to "\u001b[4h"),
+            TmuxControlSession.PaneModes(wrap = false) to ("\u001b[?7h" to "\u001b[?7l"),
+            TmuxControlSession.PaneModes(mouseUtf8 = true) to ("\u001b[?1005l" to "\u001b[?1005h"),
+            TmuxControlSession.PaneModes(mouseSgr = true) to ("\u001b[?1006l" to "\u001b[?1006h"),
+            TmuxControlSession.PaneModes(scrollRegion = 1..3) to ("\u001b[r" to "\u001b[2;4r"),
+            TmuxControlSession.PaneModes(origin = true) to ("\u001b[?6l" to "\u001b[?6h"),
+        )
+        for ((modes, change) in on) {
+            assertEquals(modes.toString(), off.replace(change.first, change.second), TmuxControlSession.modeSequences(modes))
+        }
+        // Mouse tracking: every mode off first, since turning one off ends tracking, then the ones on.
+        assertEquals(
+            "\u001b[?1000l\u001b[?1003l\u001b[?1002h",
+            TmuxControlSession.modeSequences(TmuxControlSession.PaneModes(mouseButton = true)).substringAfter("\u001b[?7h").substringBefore("\u001b[?1005"),
+        )
+        assertEquals(
+            "\u001b[?1002l\u001b[?1003l\u001b[?1000h",
+            TmuxControlSession.modeSequences(TmuxControlSession.PaneModes(mouseStandard = true)).substringAfter("\u001b[?7h").substringBefore("\u001b[?1005"),
+        )
+        assertEquals(
+            "\u001b[?1000l\u001b[?1002l\u001b[?1003h",
+            TmuxControlSession.modeSequences(TmuxControlSession.PaneModes(mouseAll = true)).substringAfter("\u001b[?7h").substringBefore("\u001b[?1005"),
+        )
+    }
+
+    @Test
+    fun paneStateRowsBecomeModes() {
+        val result = TmuxCommandResult(0, 0, 1, true, listOf(pane(1, 0, active = true, height = 5, x = 3, y = 2, modes = mapOf(8 to "1", 9 to "4", 10 to "1", 11 to "1", 12 to "3", 13 to "1", 14 to "1", 15 to "1", 16 to "0", 18 to "1", 20 to "1", 23 to "1", 24 to "1"))).map { it.encodeToByteArray() })
+        val state = TmuxControlSession.parsePanes(result).single()
+        assertEquals(
+            TmuxControlSession.PaneModes(
+                alternateOn = true,
+                alternateSavedX = 4,
+                alternateSavedY = 1,
+                scrollRegion = 1..3,
+                insert = true,
+                applicationCursorKeys = true,
+                applicationKeypad = true,
+                wrap = false,
+                mouseStandard = true,
+                mouseUtf8 = true,
+                mouseSgr = true,
+                origin = true,
+            ),
+            state.modes,
+        )
+        // Origin mode counts cursor rows from the top of the scroll region; the cursor stays hidden if tmux hides it.
+        val screen = TmuxControlSession.screen(emptyList(), emptyList(), state).decodeToString()
+        assertTrue(screen, screen.endsWith("\u001b[?6h\u001b[2;4H\u001b[?25h"))
+        // A full-screen region is reported as "no region", so a taller terminal is not cut short.
+        val plain = TmuxControlSession.parsePanes(TmuxCommandResult(0, 0, 1, true, listOf(pane(1, 0, active = true).encodeToByteArray()))).single()
+        assertNull(plain.modes.scrollRegion)
+        assertTrue(plain.modes.wrap)
+    }
+
+    @Test
+    fun outputRacingACaptureIsShownExactlyOnce() = runTest(io) {
+        feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        session.start()
+        runCurrent()
+        reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
+        reply(pane(0, 0, active = true))
+        // tmux writes output between the replies of the batch: the history capture holds what came before it.
+        feed("%output %0 before-saved")
+        noAlternateScreen()
+        feed("%output %0 before-content")
+        val history = (1..TmuxControlSession.HISTORY_LINES).map { "history $it" }.toTypedArray()
+        reply(*history, "screen", "before-saved", "before-content")
+        sent.clear()
+        // Output between the capture and the pane state: the cursor tmux reports already
+        // includes it, so the batch does not fit together and is taken again.
+        feed("%output %0 between")
+        reply(pane(0, 0, active = true))
+        assertEquals(captureCommands(0, 0), sent)
+        assertEquals("", emulatorText(window(0).bridge))
+
+        noAlternateScreen()
+        reply(*history, "screen", "before-saved", "before-content", "between")
+        reply(pane(0, 0, active = true))
+        feed("%output %0 after")
+
+        val text = emulatorText(window(0).bridge)
+        for (output in listOf("before-saved", "before-content", "between")) {
+            assertEquals(output, 1, Regex(output).findAll(text).count())
+        }
+        assertTrue(text, text.endsWith("\u001b[?25hafter"))
+        assertEquals(1, Regex("history 1\r\n").findAll(text).count())
+    }
+
+    @Test
+    fun paneSwitchingScreensDuringTheCaptureIsCapturedAgain() = runTest(io) {
+        feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        session.start()
+        runCurrent()
+        reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
+        sent.clear()
+        reply(pane(0, 0, active = true))
+        // No alternate screen when tmux saved the main screen, but on it by the time it reported the modes.
+        noAlternateScreen()
+        reply("shell")
+        reply(pane(0, 0, active = true, modes = mapOf(8 to "1")))
+        assertEquals(captureCommands(0, 0) + captureCommands(0, 0), sent)
+        assertEquals("", emulatorText(window(0).bridge))
+
+        reply("main screen")
+        reply("alternate screen")
+        reply(pane(0, 0, active = true, height = 1, modes = mapOf(8 to "1", 10 to "0")))
+        val text = emulatorText(window(0).bridge)
+        assertTrue(text, text.startsWith(RESET_SCREEN + "main screen\u001b[0m\u001b[1;1H\u001b[?1049h\u001b[Halternate screen\u001b[0m"))
+    }
+
+    @Test
+    fun shownWindowIsCapturedFirstOneWindowAtATime() = runTest(io) {
+        feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        session.start()
+        runCurrent()
+        reply(
+            "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
+            "@1\t1\t0\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tlogs",
+            "@2\t2\t0\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tbuild",
+        )
+        // The console picks a window as soon as the list is published, before the captures are answered.
+        session.showWindow(TmuxWindowId(2))
+        sent.clear()
+        reply(pane(0, 0, active = true), pane(1, 1, active = true), pane(2, 2, active = true))
+        assertEquals(captureCommands(2, 2), sent)
+
+        sent.clear()
+        session.showWindow(TmuxWindowId(1))
+        noAlternateScreen()
+        reply("two")
+        reply(pane(2, 2, active = true))
+        // The window switches are handled before the next capture: @2 gives up its size, then @1 is captured.
+        assertEquals(listOf("refresh-client -C @2:") + captureCommands(1, 1), sent)
+
+        sent.clear()
+        reply()
+        noAlternateScreen()
+        reply("one")
+        reply(pane(1, 1, active = true))
+        assertEquals(captureCommands(0, 0), sent.take(3))
+    }
+
+    private fun TestScope.attachTwoWindows(screenZero: List<String> = listOf("screen zero"), beforeCapture: TestScope.() -> Unit = {}) {
         feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
         session.start()
         runCurrent()
@@ -404,8 +690,10 @@ class TmuxControlSessionTest {
         )
         reply(pane(0, 0, active = true), pane(1, 1, active = false, width = 40), pane(2, 1, active = true, width = 39))
         beforeCapture()
-        reply("screen zero")
+        noAlternateScreen()
+        reply(*screenZero.toTypedArray())
         reply(pane(0, 0, active = true))
+        noAlternateScreen()
         reply("screen two")
         reply(pane(1, 1, active = false, width = 40), pane(2, 1, active = true, width = 39))
         assertEquals(2, session.windows.value.size)
@@ -432,20 +720,40 @@ class TmuxControlSessionTest {
 
     private fun window(id: Int) = session.windows.value.single { it.id == TmuxWindowId(id) }
 
-    private fun pane(id: Int, window: Int, active: Boolean, width: Int = 80, height: Int = 24, x: Int = 0, y: Int = 0) = listOf(
-        "%$id",
-        "@$window",
-        if (active) "1" else "0",
-        "$width",
-        "$height",
-        "$x",
-        "$y",
-        "1",
-    ).plus(List(12) { "0" }).joinToString("\t")
+    /** A `list-panes` row as tmux 3.6 prints it; [modes] replaces fields by their index. */
+    private fun pane(
+        id: Int,
+        window: Int,
+        active: Boolean,
+        width: Int = 80,
+        height: Int = 24,
+        x: Int = 0,
+        y: Int = 0,
+        modes: Map<Int, String> = emptyMap(),
+    ): String {
+        val fields = mutableListOf("%$id", "@$window", if (active) "1" else "0", "$width", "$height", "$x", "$y", "1")
+        // alternate_on, saved x/y (unset), scroll region, insert, keypad cursor, keypad, wrap, ...
+        fields += listOf("0", "4294967295", "4294967295", "0", "${height - 1}", "0", "0", "0", "1")
+        fields += List(TmuxCommands.PANE_STATE_FORMAT.split('\t').size - fields.size) { "0" }
+        modes.forEach { (index, value) -> fields[index] = value }
+        return fields.joinToString("\t")
+    }
+
+    private fun captureCommands(pane: Int, window: Int, history: Int = TmuxControlSession.HISTORY_LINES) = listOf(
+        TmuxCommands.capturePane(TmuxPaneId(pane), 0, alternate = true),
+        TmuxCommands.capturePane(TmuxPaneId(pane), history),
+        TmuxCommands.paneState(TmuxWindowId(window)),
+    )
 
     private fun TestScope.reply(vararg lines: String) {
         val number = replyNumber++
         feed("%begin 1 $number 1", *lines, "%end 1 $number 1")
+    }
+
+    /** What tmux answers to `capture-pane -a` for a pane on its main screen. */
+    private fun TestScope.noAlternateScreen() {
+        val number = replyNumber++
+        feed("%begin 1 $number 1", "no alternate screen", "%error 1 $number 1")
     }
 
     private fun TestScope.feed(vararg lines: String) = feed(lines.map { "$it\r\n".encodeToByteArray() })
@@ -457,8 +765,8 @@ class TmuxControlSessionTest {
         }
     }
 
-    private fun transcriptLines(): List<ByteArray> {
-        val bytes = checkNotNull(javaClass.getResourceAsStream("/tmux/engine_attach.txt")).readBytes()
+    private fun transcriptLines(name: String = "engine_attach"): List<ByteArray> {
+        val bytes = checkNotNull(javaClass.getResourceAsStream("/tmux/$name.txt")).readBytes()
         val lines = mutableListOf<ByteArray>()
         var start = 0
         for (i in bytes.indices) {
@@ -469,6 +777,11 @@ class TmuxControlSessionTest {
         }
         if (start < bytes.size) lines += bytes.copyOfRange(start, bytes.size)
         return lines
+    }
+
+    private companion object {
+        /** What every capture starts with: main screen, soft reset, cleared screen and scrollback. */
+        const val RESET_SCREEN = "\u001b[?1049l\u001b[!p\u001b[H\u001b[2J\u001b[3J"
     }
 
     private fun emulatorText(bridge: TerminalBridge): String {
