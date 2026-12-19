@@ -40,6 +40,7 @@ import org.connectbot.R
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.shellintegration.ShellCommand
+import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.MainActivity
 import timber.log.Timber
 import java.util.Date
@@ -148,7 +149,12 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun openIntent(context: Context, session: NotificationSession, reconnect: Boolean = false): PendingIntent = PendingIntent.getActivity(
+    private fun openIntent(
+        context: Context,
+        session: NotificationSession,
+        reconnect: Boolean = false,
+        tmuxWindow: TmuxWindowId? = null,
+    ): PendingIntent = PendingIntent.getActivity(
         context,
         if (reconnect) 1 else 0,
         Intent(context, MainActivity::class.java).apply {
@@ -158,6 +164,11 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
             addCategory("org.connectbot.session.${session.id}")
             putExtra(EXTRA_SESSION_ID, session.id)
             putExtra(EXTRA_RECONNECT, reconnect)
+            if (tmuxWindow != null) {
+                // Extras do not tell pending intents apart; the windows of one session need their own.
+                addCategory("org.connectbot.tmux.window.$tmuxWindow")
+                putExtra(EXTRA_TMUX_WINDOW, tmuxWindow.value)
+            }
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         },
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -353,9 +364,15 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
 
     /**
      * Posts one notification for a [command] that finished in [session], grouped with
-     * the other finished commands of the same host. Tapping it opens the host's console.
+     * the other finished commands of the same host. Tapping it opens the host's console
+     * and, for a command in [tmuxWindow], that window's tab.
      */
-    fun showCommandFinished(context: Context, session: NotificationSession, command: ShellCommand) = enqueue(context) {
+    fun showCommandFinished(
+        context: Context,
+        session: NotificationSession,
+        command: ShellCommand,
+        tmuxWindow: TmuxWindowId? = null,
+    ) = enqueue(context) {
         val text = commandText(context, command)
         val group = "$COMMAND_GROUP_PREFIX${session.host.id}"
         val notification = builder(context, COMMAND_CHANNEL)
@@ -367,7 +384,7 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
             .setShowWhen(true)
             .setAutoCancel(true)
             .setPublicVersion(publicVersion(context))
-            .setContentIntent(openIntent(context, session))
+            .setContentIntent(openIntent(context, session, tmuxWindow = tmuxWindow))
             .build()
         val tag = "${session.id}/${++commandNotifications}"
         manager(context).notify(tag, COMMAND_NOTIFICATION, notification)
@@ -465,6 +482,9 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
 
         const val EXTRA_SESSION_ID = "notificationSessionId"
         const val EXTRA_RECONNECT = "notificationReconnect"
+
+        /** The tmux window ID number whose tab a tapped notification opens. */
+        const val EXTRA_TMUX_WINDOW = "notificationTmuxWindow"
         const val ACTION_SEEN = "org.connectbot.notification.SEEN"
         const val ACTION_MUTE = "org.connectbot.notification.MUTE"
         const val ACTION_SEEN_ALL = "org.connectbot.notification.SEEN_ALL"

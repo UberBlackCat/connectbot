@@ -82,6 +82,7 @@ import org.connectbot.service.TerminalBridge
 import org.connectbot.service.TerminalEmulatorKeyDispatcher
 import org.connectbot.service.TerminalKeyListener
 import org.connectbot.service.TerminalManager
+import org.connectbot.shellintegration.ShellCommand
 import org.connectbot.terminal.DelKeyMode
 import org.connectbot.terminal.ProgressState
 import org.connectbot.terminal.TerminalDimensions
@@ -95,6 +96,7 @@ import org.connectbot.ui.LocalTerminalManager
 import org.connectbot.ui.navigation.navigateToConsole
 import org.connectbot.ui.navigation.safePopBackStack
 import org.connectbot.ui.screens.console.ConsoleScreen
+import org.connectbot.ui.screens.console.ConsoleShellState
 import org.connectbot.ui.screens.console.ConsoleTmuxState
 import org.connectbot.ui.screens.console.ConsoleUiState
 import org.connectbot.ui.screens.console.ConsoleViewModel
@@ -1079,13 +1081,17 @@ class ConsoleScreenTest {
         val viewModel: ConsoleViewModel,
     )
 
-    private fun showTmuxConsole(selected: Int, otherHosts: List<TerminalBridge> = emptyList()): TmuxConsole {
+    private fun showTmuxConsole(
+        selected: Int,
+        otherHosts: List<TerminalBridge> = emptyList(),
+        directories: Map<TmuxWindowId, String> = emptyMap(),
+    ): TmuxConsole {
         val host = Host(id = UUID(0, 1), nickname = "tmux host")
         val hostBridge = terminalPageBridge(host)
         val windows = listOf("shell", "vim").mapIndexed { index, name ->
             TmuxWindow(TmuxWindowId(index), index, name, TmuxPaneId(index), terminalPageBridge(host))
         }
-        val tmux = ConsoleTmuxState(hostBridge, mock(TmuxControlSession::class.java), windows, TmuxWindowId(selected))
+        val tmux = ConsoleTmuxState(hostBridge, mock(TmuxControlSession::class.java), windows, TmuxWindowId(selected), directories = directories)
         val state = MutableStateFlow(ConsoleUiState(bridges = listOf(hostBridge) + otherHosts, isLoading = false, tmux = tmux))
         val viewModel = mock(ConsoleViewModel::class.java)
         `when`(viewModel.uiState).thenReturn(state)
@@ -1192,5 +1198,80 @@ class ConsoleScreenTest {
         composeTestRule.waitForIdle()
         org.mockito.Mockito.verify(console.viewModel).selectTmuxWindow(TmuxWindowId(0))
         org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).selectBridge(org.mockito.ArgumentMatchers.anyInt())
+    }
+
+    @Test
+    fun tmuxTabNamesTheDirectoryOfItsShell() {
+        showTmuxConsole(selected = 0, directories = mapOf(TmuxWindowId(0) to "src"))
+
+        composeTestRule.onNodeWithText("0: shell · src").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1: vim").assertIsDisplayed()
+    }
+
+    private fun showPlainConsole(shell: (TerminalBridge) -> ConsoleShellState?, lastOutput: String?): ConsoleViewModel {
+        val bridge = terminalPageBridge(Host(id = UUID(0, 1), nickname = "plain host"))
+        val viewModel = mock(ConsoleViewModel::class.java)
+        `when`(viewModel.uiState).thenReturn(MutableStateFlow(ConsoleUiState(bridges = listOf(bridge), isLoading = false, shell = shell(bridge))))
+        `when`(viewModel.networkStatusMessages).thenReturn(MutableSharedFlow())
+        `when`(viewModel.lastCommandOutput()).thenReturn(lastOutput)
+        setContent(mockConsoleViewModel = viewModel)
+        navigateToConsoleScreen(UUID(0, 1))
+        return viewModel
+    }
+
+    private fun clipboardText(): String? {
+        val clipboard = composeTestRule.activity.getSystemService(android.content.ClipboardManager::class.java)
+        return clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+    }
+
+    private fun openOverflowMenu() {
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.button_more_options)).performClick()
+    }
+
+    @Test
+    fun copyLastOutputIsDisabledWithoutAFinishedCommand() {
+        showPlainConsole(shell = { null }, lastOutput = null)
+        openOverflowMenu()
+
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_menu_copy_last_output)).assertIsNotEnabled()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_menu_failed_commands)).assertDoesNotExist()
+    }
+
+    @Test
+    fun copyLastOutputCopiesItAndConfirms() {
+        showPlainConsole(shell = { null }, lastOutput = "total 0")
+        openOverflowMenu()
+
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_menu_copy_last_output)).performClick()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_last_output_copied)).assertIsDisplayed()
+        assertEquals("total 0", clipboardText())
+    }
+
+    @Test
+    fun failedCommandsListsThemAndCopiesTheTappedOne() {
+        val failed = listOf(
+            ShellCommand("make test", startedAt = 0L, finishedAt = 1_000L, exitCode = 2, durationMillis = 42_000L),
+            ShellCommand(null, startedAt = 0L, finishedAt = 1_000L, exitCode = 1, durationMillis = 1_000L),
+        )
+        var bridge: TerminalBridge? = null
+        showPlainConsole(
+            shell = { shown ->
+                bridge = shown
+                ConsoleShellState(shown, failed.first(), failed)
+            },
+            lastOutput = null,
+        )
+        openOverflowMenu()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_menu_failed_commands)).performClick()
+
+        composeTestRule.onNodeWithText("make test").assertIsDisplayed()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_failed_command_unnamed)).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Exit 2", substring = true).assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("make test").performClick()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_failed_command_copied)).assertIsDisplayed()
+        assertEquals("make test", clipboardText())
+        // Copied only: nothing is typed into the terminal.
+        org.mockito.Mockito.verify(bridge!!, org.mockito.Mockito.never()).injectString(org.mockito.ArgumentMatchers.anyString())
     }
 }

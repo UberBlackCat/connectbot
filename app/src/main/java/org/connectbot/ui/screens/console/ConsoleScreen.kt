@@ -19,6 +19,7 @@ package org.connectbot.ui.screens.console
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.Configuration
@@ -58,8 +59,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
@@ -120,6 +123,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -127,6 +131,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.toClipEntry
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -842,6 +847,7 @@ fun ConsoleScreen(
     var showDisconnectDialog by remember { mutableStateOf(false) }
     var showSessionPickerDialog by remember { mutableStateOf(false) }
     var showTextInputDialog by remember { mutableStateOf(false) }
+    var showFailedCommandsDialog by remember { mutableStateOf(false) }
     var showExtraKeyboard by remember { mutableStateOf(true) } // Start visible to show animation
     var hasPlayedKeyboardAnimation by remember { mutableStateOf(false) }
     var showTitleBar by remember { mutableStateOf(!titleBarHide) }
@@ -932,7 +938,7 @@ fun ConsoleScreen(
     // Check if any modal (menu or dialog) is currently active
     val anyModalActive = showKeyboardSettings || showMenu || showUrlScanDialog || showResizeDialog ||
         showDisconnectDialog || showSessionPickerDialog || showTextInputDialog || showConnectionInfoDialog ||
-        tmuxMenuWindow != null || tmuxWindowToClose != null ||
+        showFailedCommandsDialog || tmuxMenuWindow != null || tmuxWindowToClose != null ||
         isHardwareKeyPromptActive || currentAuthBanner != null
 
     fun restartTitleBarTimer() {
@@ -1240,6 +1246,22 @@ fun ConsoleScreen(
 
     var titleBarHeight by remember { mutableStateOf(0.dp) }
 
+    // Shell integration of the shown terminal: a tmux window's own shell, else the host's.
+    val shell = uiState.currentShell
+    val failedCommands = shell?.failedCommands.orEmpty()
+    // The list is the shown terminal's: showing another tab or host closes it.
+    LaunchedEffect(currentBridge) { showFailedCommandsDialog = false }
+    val clipboard = LocalClipboard.current
+    val lastOutputCopied = stringResource(R.string.console_last_output_copied)
+    val failedCommandCopied = stringResource(R.string.console_failed_command_copied)
+
+    fun copyToClipboard(text: String, confirmation: String) {
+        coroutineScope.launch {
+            clipboard.setClipEntry(ClipData.newPlainText("terminal", text).toClipEntry())
+            snackbarHostState.showSnackbar(confirmation)
+        }
+    }
+
     fun pasteClipboardContents() {
         currentBridge?.let { bridge ->
             val clipboard =
@@ -1350,6 +1372,7 @@ fun ConsoleScreen(
                     onMenuWindowChange = { tmuxMenuWindow = it },
                     onCloseWindowRequest = { tmuxWindowToClose = it },
                     onNewWindow = viewModel::newTmuxWindow,
+                    directories = tmux.directories,
                 )
             }
             if (automationState.running || automationState.error != null) {
@@ -1519,6 +1542,18 @@ fun ConsoleScreen(
                 banner = banner,
                 onDismiss = {
                     hostBridge?.dismissAuthBanner(banner.id)
+                },
+            )
+        }
+
+        if (showFailedCommandsDialog && failedCommands.isNotEmpty()) {
+            FailedCommandsDialog(
+                commands = failedCommands,
+                now = System.currentTimeMillis(),
+                onDismiss = { showFailedCommandsDialog = false },
+                onCopyCommand = { text ->
+                    showFailedCommandsDialog = false
+                    copyToClipboard(text, failedCommandCopied)
                 },
             )
         }
@@ -1761,6 +1796,33 @@ fun ConsoleScreen(
                                 },
                                 enabled = currentBridge != null,
                             )
+
+                            // Read while the menu is open: termlib finds the output in the terminal's lines.
+                            val lastOutput = if (showMenu) viewModel.lastCommandOutput() else null
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.console_menu_copy_last_output)) },
+                                onClick = {
+                                    showMenu = false
+                                    lastOutput?.let { copyToClipboard(it, lastOutputCopied) }
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null)
+                                },
+                                enabled = lastOutput != null,
+                            )
+
+                            if (failedCommands.isNotEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.console_menu_failed_commands)) },
+                                    onClick = {
+                                        showMenu = false
+                                        showFailedCommandsDialog = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.ErrorOutline, contentDescription = null)
+                                    },
+                                )
+                            }
 
                             // Resize
                             DropdownMenuItem(

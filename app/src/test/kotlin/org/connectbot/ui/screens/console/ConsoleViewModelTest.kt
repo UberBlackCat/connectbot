@@ -32,6 +32,7 @@ import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.TerminalBridge
 import org.connectbot.service.TerminalManager
+import org.connectbot.shellintegration.ShellIntegrationState
 import org.connectbot.terminal.ProgressState
 import org.connectbot.util.HostConstants
 import org.junit.After
@@ -74,6 +75,7 @@ class ConsoleViewModelTest {
         bridgesFlow = MutableStateFlow(emptyList())
         whenever(terminalManager.bridgesFlow).thenReturn(bridgesFlow)
         whenever(terminalManager.hostStatusChangedFlow).thenReturn(MutableSharedFlow())
+        whenever(terminalManager.tmuxWindowRequest).thenReturn(MutableStateFlow(null))
     }
 
     @After
@@ -616,6 +618,7 @@ class ConsoleViewModelTest {
         whenever(bridge.isDisconnected).thenReturn(false)
         whenever(bridge.progressState).thenReturn(progressFlow)
         whenever(bridge.networkStatusMessages).thenReturn(MutableSharedFlow())
+        whenever(bridge.shellIntegration).thenReturn(ShellIntegrationState(clock = { 0L }, monotonicClock = { 0L }))
         return bridge
     }
 }

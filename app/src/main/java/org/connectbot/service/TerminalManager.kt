@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.connectbot.R
@@ -66,6 +67,7 @@ import org.connectbot.fido2.Fido2Manager
 import org.connectbot.shellintegration.CommandNotificationPolicy
 import org.connectbot.shellintegration.ShellCommand
 import org.connectbot.sshlib.SshSigning
+import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.tmux.TmuxWindowTransport
 import org.connectbot.transport.TransportFactory
 import org.connectbot.util.CryptoProviderState
@@ -240,10 +242,12 @@ class TerminalManager :
         // A tmux window has no session of its own; its host bridge stands for the connection.
         val owner = bridge.tmuxHostBridge ?: bridge
         val sessionId = owner.notificationSessionId
+        // Tapping the notification of a tmux window opens its tab.
+        val window = (bridge.transport as? TmuxWindowTransport)?.window?.takeIf { bridge.tmuxHostBridge != null }
         scope.launch(dispatchers.main) {
             if (owner.notificationSessionId != sessionId) return@launch
             if (!CommandNotificationPolicy.shouldNotify(command, prefs, inView = isUiVisible && consoleShows(bridge))) return@launch
-            connectionNotifier.showCommandFinished(this@TerminalManager, owner.notificationSession(), command)
+            connectionNotifier.showCommandFinished(this@TerminalManager, owner.notificationSession(), command, window)
         }
     }
 
@@ -569,6 +573,8 @@ class TerminalManager :
             disconnectListener?.onDisconnected(bridge)
             _bridgesFlow.value = _bridges.toList()
         }
+        // No console takes a request for a bridge that is gone; do not keep the bridge alive for it.
+        _tmuxWindowRequest.update { request -> request?.takeUnless { it.hostBridge === bridge } }
 
         synchronized(_disconnected) {
             _disconnected.add(bridge.host)
@@ -988,6 +994,22 @@ class TerminalManager :
             requestReconnect(bridge)
         }
     }
+
+    /** A tmux window of [hostBridge]'s connection that a tapped notification asks the console to show. */
+    class TmuxWindowRequest(val hostBridge: TerminalBridge, val window: TmuxWindowId)
+
+    private val _tmuxWindowRequest = MutableStateFlow<TmuxWindowRequest?>(null)
+
+    /** The latest [TmuxWindowRequest] that no console has taken yet. */
+    val tmuxWindowRequest: StateFlow<TmuxWindowRequest?> = _tmuxWindowRequest.asStateFlow()
+
+    /** Asks the console that shows [hostBridge] next to show its tmux [window]; replaces an older request. */
+    fun requestTmuxWindow(hostBridge: TerminalBridge, window: TmuxWindowId) {
+        _tmuxWindowRequest.value = TmuxWindowRequest(hostBridge, window)
+    }
+
+    /** Takes [request] for one console; false if another console took it or a newer request replaced it. */
+    fun takeTmuxWindowRequest(request: TmuxWindowRequest): Boolean = _tmuxWindowRequest.compareAndSet(request, null)
 
     private fun TerminalBridge.notificationSession() = NotificationSession(
         id = notificationSessionId,

@@ -33,6 +33,7 @@ import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.TerminalBridge
 import org.connectbot.service.TerminalManager
+import org.connectbot.shellintegration.ShellIntegrationState
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
 import org.connectbot.tmux.TmuxWindow
@@ -74,6 +75,7 @@ class ConsoleViewModelTmuxTest {
         savedStateHandle = mock(SavedStateHandle::class.java)
         `when`(terminalManager.bridgesFlow).thenReturn(bridgesFlow)
         `when`(terminalManager.hostStatusChangedFlow).thenReturn(MutableSharedFlow())
+        `when`(terminalManager.tmuxWindowRequest).thenReturn(MutableStateFlow(null))
         `when`(savedStateHandle.get<String>("hostId")).thenReturn(EntityIds.NONE.toString())
         `when`(session.windows).thenReturn(windows)
         `when`(session.shownWindow).thenReturn(shown)
@@ -370,6 +372,7 @@ class ConsoleViewModelTmuxTest {
         `when`(bridge.progressState).thenReturn(MutableStateFlow(null))
         `when`(bridge.networkStatusMessages).thenReturn(MutableSharedFlow())
         `when`(bridge.tmuxSession).thenReturn(tmuxSession)
+        `when`(bridge.shellIntegration).thenReturn(ShellIntegrationState(clock = { 0L }, monotonicClock = { 0L }))
         return bridge
     }
 
@@ -378,6 +381,8 @@ class ConsoleViewModelTmuxTest {
         index = index,
         name = "w$index",
         activePane = TmuxPaneId(index),
-        bridge = mock(TerminalBridge::class.java),
+        bridge = mock(TerminalBridge::class.java).also {
+            `when`(it.shellIntegration).thenReturn(ShellIntegrationState(clock = { 0L }, monotonicClock = { 0L }))
+        },
     )
 }

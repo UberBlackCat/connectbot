@@ -86,6 +86,7 @@ class MainActivityIntentTest {
         val intent = Intent(Intent.ACTION_CREATE_SHORTCUT).apply {
             putExtra(ConnectionNotifier.EXTRA_SESSION_ID, "shortcut-session")
             putExtra(ConnectionNotifier.EXTRA_RECONNECT, true)
+            putExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, 3)
         }
         val controller = Robolectric.buildActivity(MainActivity::class.java, intent).create()
         try {
@@ -94,6 +95,7 @@ class MainActivityIntentTest {
             controller.saveInstanceState(savedState)
             assertEquals("shortcut-session", savedState.getString(ConnectionNotifier.EXTRA_SESSION_ID))
             assertTrue(savedState.getBoolean(ConnectionNotifier.EXTRA_RECONNECT))
+            assertEquals(3, savedState.getInt(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
         } finally {
             controller.destroy()
         }

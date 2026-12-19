@@ -28,7 +28,9 @@ import kotlinx.coroutines.test.runTest
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.shellintegration.ShellCommand
+import org.connectbot.tmux.TmuxWindowId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -83,6 +85,24 @@ class ConnectionNotifierCommandTest {
         val target = shadowOf(posted.contentIntent).savedIntent
         assertEquals(first.host.getUri(), target.data)
         assertEquals(first.id, target.getStringExtra(ConnectionNotifier.EXTRA_SESSION_ID))
+    }
+
+    @Test
+    fun tappingTheNotificationOfATmuxWindowOpensItsTab() = runTest(dispatcher) {
+        notifier.showCommandFinished(service, first, command("make", seconds = 20, exit = 0), TmuxWindowId(1))
+        notifier.showCommandFinished(service, first, command("test", seconds = 20, exit = 0), TmuxWindowId(2))
+        notifier.showCommandFinished(service, first, command("ls", seconds = 20, exit = 0))
+        advanceUntilIdle()
+
+        val targets = commands().associate { text(it.notification) to shadowOf(it.notification.contentIntent).savedIntent }
+        // Windows of one connection share its session, yet each notification keeps its own window.
+        assertEquals(1, targets.getValue("✓ make finished after 0:20").getIntExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
+        assertEquals(2, targets.getValue("✓ test finished after 0:20").getIntExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
+        assertFalse(targets.getValue("✓ ls finished after 0:20").hasExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW))
+        targets.values.forEach {
+            assertEquals(first.host.getUri(), it.data)
+            assertEquals(first.id, it.getStringExtra(ConnectionNotifier.EXTRA_SESSION_ID))
+        }
     }
 
     @Test

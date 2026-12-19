@@ -59,7 +59,9 @@ internal object TmuxTabBarTestTags {
 
 /**
  * One tab per window of the tmux session on the current host, in tmux index order,
- * and a button for a new window. A long press on a tab offers to close its window.
+ * and a button for a new window. A tab names the window's directory from
+ * [directories] when its shell reported one. A long press on a tab offers to close
+ * its window.
  */
 @Composable
 internal fun TmuxTabBar(
@@ -71,6 +73,7 @@ internal fun TmuxTabBar(
     onCloseWindowRequest: (TmuxWindow) -> Unit,
     onNewWindow: () -> Unit,
     modifier: Modifier = Modifier,
+    directories: Map<TmuxWindowId, String> = emptyMap(),
 ) {
     Surface(
         modifier = modifier
@@ -93,6 +96,7 @@ internal fun TmuxTabBar(
                         Box {
                             TmuxTab(
                                 window = window,
+                                directory = directories[window.id],
                                 selected = window.id == selectedWindow,
                                 onClick = { onSelectWindow(window.id) },
                                 onLongClick = { onMenuWindowChange(window.id) },
@@ -123,6 +127,7 @@ internal fun TmuxTabBar(
 @Composable
 private fun TmuxTab(
     window: TmuxWindow,
+    directory: String?,
     selected: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -142,7 +147,11 @@ private fun TmuxTab(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = stringResource(R.string.console_tmux_tab_label, window.index, window.name),
+            text = if (directory == null) {
+                stringResource(R.string.console_tmux_tab_label, window.index, window.name)
+            } else {
+                stringResource(R.string.console_tmux_tab_label_with_directory, window.index, window.name, directory)
+            },
             style = MaterialTheme.typography.titleSmall,
             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

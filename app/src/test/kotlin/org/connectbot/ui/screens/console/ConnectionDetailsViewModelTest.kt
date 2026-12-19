@@ -32,6 +32,7 @@ import org.connectbot.data.entity.PortForward
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.TerminalBridge
 import org.connectbot.service.TerminalManager
+import org.connectbot.shellintegration.ShellIntegrationState
 import org.connectbot.sshlib.PortForwarder
 import org.connectbot.transport.AbsTransport
 import org.connectbot.transport.Telnet
@@ -60,6 +61,7 @@ class ConnectionDetailsViewModelTest {
         Dispatchers.setMain(dispatcher)
         `when`(manager.bridgesFlow).thenReturn(bridges)
         `when`(manager.hostStatusChangedFlow).thenReturn(MutableSharedFlow())
+        `when`(manager.tmuxWindowRequest).thenReturn(MutableStateFlow(null))
         viewModel = ConsoleViewModel(SavedStateHandle(), dispatchers)
         viewModel.setTerminalManager(manager)
     }
@@ -74,6 +76,7 @@ class ConnectionDetailsViewModelTest {
         `when`(bridge.host).thenReturn(Host(id = id, hostname = "server${id.leastSignificantBits}"))
         `when`(bridge.progressState).thenReturn(MutableStateFlow(null))
         `when`(bridge.networkStatusMessages).thenReturn(MutableSharedFlow())
+        `when`(bridge.shellIntegration).thenReturn(ShellIntegrationState(clock = { 0L }, monotonicClock = { 0L }))
         return bridge
     }
 

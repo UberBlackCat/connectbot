@@ -31,6 +31,11 @@ import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.tmux.TmuxWindowTransport
 import org.connectbot.util.PreferenceConstants
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -153,8 +158,8 @@ class TerminalManagerCommandNotificationTest {
         shownWindow.value = TmuxWindowId(2)
         manager.onCommandFinished(windowOne, long)
         advanceUntilIdle()
-        // The notification belongs to the host's connection, so tapping it opens that console.
-        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long)
+        // The notification belongs to the host's connection, so tapping it opens that console and the window's tab.
+        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1))
     }
 
     @Test
@@ -163,7 +168,7 @@ class TerminalManagerCommandNotificationTest {
         shownWindow.value = TmuxWindowId(1)
         manager.onCommandFinished(windowOne, long)
         advanceUntilIdle()
-        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long)
+        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1))
     }
 
     @Test
@@ -173,7 +178,34 @@ class TerminalManagerCommandNotificationTest {
         doReturn(false).`when`(manager).isUiVisible
         manager.onCommandFinished(windowOne, long)
         advanceUntilIdle()
-        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long)
+        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1))
+    }
+
+    @Test
+    fun tmuxWindowRequestIsTakenOnceAndANewerOneReplacesIt() {
+        manager.requestTmuxWindow(tmuxHostBridge, TmuxWindowId(1))
+        val older = manager.tmuxWindowRequest.value!!
+        manager.requestTmuxWindow(tmuxHostBridge, TmuxWindowId(2))
+        val newer = manager.tmuxWindowRequest.value!!
+
+        assertFalse("Replaced", manager.takeTmuxWindowRequest(older))
+        assertTrue(manager.takeTmuxWindowRequest(newer))
+        assertFalse("Taken by another console already", manager.takeTmuxWindowRequest(newer))
+        assertNull(manager.tmuxWindowRequest.value)
+        assertEquals(TmuxWindowId(2), newer.window)
+        assertSame(tmuxHostBridge, newer.hostBridge)
+    }
+
+    @Test
+    fun closedBridgeDropsItsTmuxWindowRequestOnly() {
+        manager.requestTmuxWindow(tmuxHostBridge, TmuxWindowId(1))
+        val request = manager.tmuxWindowRequest.value
+
+        manager.onDisconnected(bridgeA)
+        assertSame("Another host's request stays", request, manager.tmuxWindowRequest.value)
+
+        manager.onDisconnected(tmuxHostBridge)
+        assertNull("Not kept, and the closed bridge not with it", manager.tmuxWindowRequest.value)
     }
 
     private fun verifyNoCommandNotification() {
@@ -181,6 +213,7 @@ class TerminalManagerCommandNotificationTest {
             any(Context::class.java) ?: manager,
             any(NotificationSession::class.java) ?: session(hostA),
             any(ShellCommand::class.java) ?: long,
+            org.mockito.ArgumentMatchers.any(),
         )
     }
 
@@ -188,6 +221,7 @@ class TerminalManagerCommandNotificationTest {
         val bridge = mock(TerminalBridge::class.java)
         `when`(bridge.host).thenReturn(host)
         `when`(bridge.notificationSessionId).thenReturn("session-${host.id}")
+        `when`(bridge.sessionAttention).thenReturn(SessionAttention())
         return bridge
     }
 }

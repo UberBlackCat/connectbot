@@ -744,6 +744,8 @@
 	<string name="console_switch_session">Switch session</string>
 	<!-- Label of a tab in the console's tmux tab bar; %1$d is the tmux window number, %2$s the window name, for example "1: vim". -->
 	<string name="console_tmux_tab_label">%1$d: %2$s</string>
+	<!-- Label of a tmux tab whose shell reported its current directory; %1$d is the tmux window number, %2$s the window name, %3$s the last part of the directory path, for example "1: zsh · src". -->
+	<string name="console_tmux_tab_label_with_directory">%1$d: %2$s · %3$s</string>
 	<!-- Content description of the "+" button at the end of the console's tmux tab bar that opens a new tmux window. -->
 	<string name="console_tmux_new_window">New tmux window</string>
 	<!-- Menu item shown on a long press on a tab of the console's tmux tab bar; also the accessibility label of that long press. -->
@@ -1916,6 +1918,20 @@
 	<string name="terminal_jump_too_deep">Jump host chain exceeds the limit of 32 hosts.</string>
 	<!-- Console overflow menu entry and title of the connection information dialog. -->
 	<string name="console_menu_connection_info">Connection info</string>
+	<!-- Console overflow menu entry that copies what the last shell command printed; needs shell integration marks (OSC 133) from the remote shell. -->
+	<string name="console_menu_copy_last_output">Copy last output</string>
+	<!-- Snackbar after the output of the last shell command was copied to the clipboard. -->
+	<string name="console_last_output_copied">Output copied</string>
+	<!-- Console overflow menu entry and dialog title listing the recent shell commands that failed (non-zero exit status), reported by shell integration. -->
+	<string name="console_menu_failed_commands">Failed commands</string>
+	<!-- Details below a failed command in the failed commands dialog; %1$d is the exit status, %2$s the run time such as 0:42, %3$s when it ended, such as "5 minutes ago". -->
+	<string name="console_failed_command_details">Exit %1$d · %2$s · %3$s</string>
+	<!-- Shown instead of the command line in the failed commands dialog when the shell did not report it. -->
+	<string name="console_failed_command_unnamed">Command without text</string>
+	<!-- Description of tapping a row in the failed commands dialog, read by screen readers. -->
+	<string name="console_failed_command_copy">Copy command</string>
+	<!-- Snackbar after a failed command's text was copied to the clipboard from the failed commands dialog. -->
+	<string name="console_failed_command_copied">Command copied</string>
 	<!-- Connection information field showing SSH, Mosh, or another transport protocol. -->
 	<string name="connection_info_protocol">Protocol</string>
 	<!-- Connection information field showing the configured server hostname. -->
