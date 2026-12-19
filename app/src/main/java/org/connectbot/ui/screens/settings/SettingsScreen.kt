@@ -73,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -243,6 +244,8 @@ fun SettingsScreen(
         onBellNotificationChange = viewModel::updateBellNotification,
         onConnectionLostNotificationChange = viewModel::updateConnectionLostNotification,
         onNotificationSettingsClick = viewModel::openNotificationSettings,
+        onCommandNotificationsChange = viewModel::updateCommandNotifications,
+        onCommandNotificationSecondsChange = viewModel::updateCommandNotificationSeconds,
         modifier = modifier,
     )
 }
@@ -300,6 +303,8 @@ fun SettingsScreenContent(
     onPivSessionIdleChange: (String) -> Unit = {},
     onEditGlobalCrypto: () -> Unit = {},
     onNavigateToProfiles: () -> Unit = {},
+    onCommandNotificationsChange: (Boolean) -> Unit = {},
+    onCommandNotificationSecondsChange: (String) -> Unit = {},
 ) {
     var highlightConnectionAlerts by remember { mutableStateOf(false) }
     val connectionAlertsHighlightColor by animateColorAsState(
@@ -401,6 +406,29 @@ fun SettingsScreenContent(
                     summary = description,
                     checked = uiState.connectionLostNotification,
                     onCheckedChange = onConnectionLostNotificationChange,
+                )
+            }
+        }
+
+        row(R.string.pref_command_notification_title, R.string.pref_command_notification_summary) { label, description ->
+            SwitchPreference(
+                title = label,
+                summary = description,
+                checked = uiState.commandNotifications,
+                onCheckedChange = onCommandNotificationsChange,
+            )
+        }
+        if (uiState.commandNotifications) {
+            row(R.string.pref_command_notification_threshold_title, R.string.pref_command_notification_threshold_summary) { label, _ ->
+                TextPreference(
+                    title = label,
+                    summary = pluralStringResource(
+                        R.plurals.pref_command_notification_threshold_value,
+                        uiState.commandNotificationSeconds,
+                        uiState.commandNotificationSeconds,
+                    ),
+                    value = uiState.commandNotificationSeconds.toString(),
+                    onValueChange = onCommandNotificationSecondsChange,
                 )
             }
         }

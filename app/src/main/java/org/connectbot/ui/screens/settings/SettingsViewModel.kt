@@ -55,6 +55,7 @@ import org.connectbot.data.keyboard.VolumeKeyAction
 import org.connectbot.data.keyboard.volumeKeyAction
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.service.ConnectionNotifier
+import org.connectbot.shellintegration.CommandNotificationPolicy
 import org.connectbot.sshlib.SshCryptoPolicy
 import org.connectbot.terminal.ImeShortcutInputMode
 import org.connectbot.util.CryptoProviderState
@@ -107,6 +108,8 @@ data class SettingsUiState(
     val bellVibrate: Boolean = true,
     val bellNotification: Boolean = true,
     val connectionLostNotification: Boolean = true,
+    val commandNotifications: Boolean = true,
+    val commandNotificationSeconds: Int = PreferenceConstants.COMMAND_NOTIFICATION_SECONDS_DEFAULT,
     val fontFamily: String = "SYSTEM_DEFAULT",
     val customFonts: List<String> = emptyList(),
     val customTerminalTypes: List<String> = emptyList(),
@@ -258,6 +261,8 @@ class SettingsViewModel @Inject constructor(
             bellVibrate = prefs.getBoolean(PreferenceConstants.BELL_VIBRATE, true),
             bellNotification = prefs.getBoolean(PreferenceConstants.BELL_NOTIFICATION, true),
             connectionLostNotification = prefs.getBoolean(PreferenceConstants.CONNECTION_LOST_NOTIFICATION, true),
+            commandNotifications = CommandNotificationPolicy.isEnabled(prefs),
+            commandNotificationSeconds = CommandNotificationPolicy.thresholdSeconds(prefs),
             fontFamily = prefs.getString(PreferenceConstants.FONT_FAMILY, "SYSTEM_DEFAULT") ?: "SYSTEM_DEFAULT",
             customFonts = customFonts,
             customTerminalTypes = customTerminalTypes,
@@ -395,6 +400,16 @@ class SettingsViewModel @Inject constructor(
 
     fun updateConnectionLostNotification(value: Boolean) {
         updateBooleanPref(PreferenceConstants.CONNECTION_LOST_NOTIFICATION, value) { copy(connectionLostNotification = value) }
+    }
+
+    fun updateCommandNotifications(value: Boolean) {
+        updateBooleanPref(PreferenceConstants.COMMAND_NOTIFICATIONS, value) { copy(commandNotifications = value) }
+    }
+
+    /** Stores a new minimum command duration; input that is not a whole number of at least one second is ignored. */
+    fun updateCommandNotificationSeconds(value: String) {
+        val seconds = CommandNotificationPolicy.parseThreshold(value) ?: return
+        updateStringPref(PreferenceConstants.COMMAND_NOTIFICATION_SECONDS, seconds.toString()) { copy(commandNotificationSeconds = seconds) }
     }
 
     fun updateTitleBarHide(value: Boolean) {

@@ -39,9 +39,11 @@ import kotlinx.coroutines.launch
 import org.connectbot.R
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
+import org.connectbot.shellintegration.ShellCommand
 import org.connectbot.ui.MainActivity
 import timber.log.Timber
 import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -55,6 +57,9 @@ data class NotificationSession(
     val uri: Uri = host.getUri(),
 )
 
+/** What [ConnectionNotifier] needs to know of a posted notification. */
+internal data class PostedNotification(val id: Int, val tag: String?, val group: String?)
+
 /** Serializes notification state and Android IPC on the injected I/O dispatcher. */
 @Singleton
 class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) {
@@ -65,6 +70,7 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
     private val notices = linkedMapOf<String, Notice>()
     private val muted = mutableSetOf<String>()
     private var foreground = false
+    private var commandNotifications = 0L
     private var restored = false
 
     init {
@@ -118,7 +124,7 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
     private fun builder(context: Context, channel: String): NotificationCompat.Builder {
         val priority = when (channel) {
             SESSION_CHANNEL -> NotificationCompat.PRIORITY_LOW
-            ATTENTION_CHANNEL -> NotificationCompat.PRIORITY_DEFAULT
+            ATTENTION_CHANNEL, COMMAND_CHANNEL -> NotificationCompat.PRIORITY_DEFAULT
             else -> NotificationCompat.PRIORITY_HIGH
         }
         createNotificationChannel(context, channel)
@@ -345,6 +351,42 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
         refresh(context)
     }
 
+    /**
+     * Posts one notification for a [command] that finished in [session], grouped with
+     * the other finished commands of the same host. Tapping it opens the host's console.
+     */
+    fun showCommandFinished(context: Context, session: NotificationSession, command: ShellCommand) = enqueue(context) {
+        val text = commandText(context, command)
+        val group = "$COMMAND_GROUP_PREFIX${session.host.id}"
+        val notification = builder(context, COMMAND_CHANNEL)
+            .setGroup(group)
+            .setContentTitle(session.host.nickname)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setWhen(command.finishedAt ?: System.currentTimeMillis())
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setPublicVersion(publicVersion(context))
+            .setContentIntent(openIntent(context, session))
+            .build()
+        val tag = "${session.id}/${++commandNotifications}"
+        manager(context).notify(tag, COMMAND_NOTIFICATION, notification)
+
+        // Android lists a posted notification only later, so count the new one apart.
+        val posted = manager(context).activeNotifications.map { PostedNotification(it.id, it.tag, it.notification.group) }
+        val count = commandCount(posted, group, tag)
+        val summary = builder(context, COMMAND_CHANNEL)
+            .setGroup(group)
+            .setGroupSummary(true)
+            .setContentTitle(session.host.nickname)
+            .setContentText(context.resources.getQuantityString(R.plurals.notification_commands_finished, count, count))
+            .setAutoCancel(true)
+            .setPublicVersion(publicVersion(context))
+            .setContentIntent(openIntent(context, session))
+            .build()
+        manager(context).notify(session.host.id.toString(), COMMAND_SUMMARY_NOTIFICATION, summary)
+    }
+
     fun showRunningNotification(context: Service, current: List<NotificationSession>) = enqueue(context) {
         replaceSessions(context, current)
         foreground = true
@@ -366,7 +408,7 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
         /** Register channels before opening their settings, even if no session has connected yet. */
         @WorkerThread
         fun createNotificationChannels(context: Context) {
-            listOf(SESSION_CHANNEL, ATTENTION_CHANNEL, BELL_CHANNEL, LOSS_CHANNEL).forEach {
+            listOf(SESSION_CHANNEL, ATTENTION_CHANNEL, BELL_CHANNEL, LOSS_CHANNEL, COMMAND_CHANNEL).forEach {
                 createNotificationChannel(context, it)
             }
         }
@@ -375,10 +417,11 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
             val importance = when (channel) {
                 SESSION_CHANNEL -> NotificationManager.IMPORTANCE_LOW
-                ATTENTION_CHANNEL -> NotificationManager.IMPORTANCE_DEFAULT
+                ATTENTION_CHANNEL, COMMAND_CHANNEL -> NotificationManager.IMPORTANCE_DEFAULT
                 else -> NotificationManager.IMPORTANCE_HIGH
             }
             val name = when (channel) {
+                COMMAND_CHANNEL -> R.string.notification_channel_finished_commands
                 BELL_CHANNEL -> R.string.notification_channel_bells
                 LOSS_CHANNEL -> R.string.notification_channel_connections
                 ATTENTION_CHANNEL -> R.string.notification_channel_attention
@@ -393,6 +436,33 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
             )
         }
 
+        /** Number of finished-command notifications in [group] once [newTag] is posted, whether or not [active] lists it yet. */
+        internal fun commandCount(active: List<PostedNotification>, group: String, newTag: String): Int = 1 + active.count { it.id == COMMAND_NOTIFICATION && it.group == group && it.tag != newTag }
+
+        /** Text of a finished-command notification, for example "✓ make finished after 4:12". */
+        internal fun commandText(context: Context, command: ShellCommand): String {
+            val duration = formatDuration(command.durationMillis ?: 0L)
+            val text = command.text?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                if (it.length > MAX_COMMAND_TEXT) it.take(MAX_COMMAND_TEXT - 1) + "…" else it
+            }
+            val exitCode = command.exitCode
+            return when {
+                command.failed && exitCode != null && text != null -> context.getString(R.string.notification_command_failed, text, exitCode, duration)
+                command.failed && exitCode != null -> context.getString(R.string.notification_command_failed_unnamed, exitCode, duration)
+                text != null -> context.getString(R.string.notification_command_finished, text, duration)
+                else -> context.getString(R.string.notification_command_finished_unnamed, duration)
+            }
+        }
+
+        /** Formats [millis] as `m:ss`, or `h:mm:ss` from one hour on. */
+        internal fun formatDuration(millis: Long): String {
+            val seconds = millis.coerceAtLeast(0L) / 1000
+            val h = seconds / 3600
+            val m = seconds % 3600 / 60
+            val s = seconds % 60
+            return if (h > 0) String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s) else String.format(Locale.ROOT, "%d:%02d", m, s)
+        }
+
         const val EXTRA_SESSION_ID = "notificationSessionId"
         const val EXTRA_RECONNECT = "notificationReconnect"
         const val ACTION_SEEN = "org.connectbot.notification.SEEN"
@@ -400,6 +470,13 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
         const val ACTION_SEEN_ALL = "org.connectbot.notification.SEEN_ALL"
         internal const val ONLINE_NOTIFICATION = 1
         internal const val ACTIVITY_NOTIFICATION = 2
+
+        // Separate IDs keep finished commands out of the bell and connection notices.
+        internal const val COMMAND_NOTIFICATION = 3
+        internal const val COMMAND_SUMMARY_NOTIFICATION = 4
+        internal const val COMMAND_CHANNEL = "connectbot_finished_commands"
+        private const val COMMAND_GROUP_PREFIX = "org.connectbot.commands."
+        private const val MAX_COMMAND_TEXT = 200
         internal const val SESSION_CHANNEL = "connectbot_sessions"
         internal const val ATTENTION_CHANNEL = "connectbot_session_attention"
 

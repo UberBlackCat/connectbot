@@ -24,6 +24,7 @@ import android.graphics.Typeface
 import android.net.Network
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -67,6 +68,7 @@ import org.connectbot.service.automation.AutomationKeySupport
 import org.connectbot.service.automation.AutomationRunner
 import org.connectbot.service.automation.AutomationSession
 import org.connectbot.service.automation.AutomationState
+import org.connectbot.shellintegration.ShellIntegrationState
 import org.connectbot.terminal.DelKeyMode
 import org.connectbot.terminal.ProgressState
 import org.connectbot.terminal.TerminalDimensions
@@ -489,16 +491,35 @@ class TerminalBridge {
 
     @Volatile private var closingTmuxWindow = false
 
+    private val clock: () -> Long
+    private val monotonicClock: () -> Long
+
+    /**
+     * Shell integration marks in this terminal's output: current directory, running
+     * and last command, failed commands. A finished command is reported to [manager].
+     */
+    val shellIntegration: ShellIntegrationState
+
     /**
      * Create new terminal bridge with following parameters. We will immediately
      * launch thread to start SSH connection and handle any hostkey verification
      * and password authentication.
      */
-    constructor(manager: TerminalManager, host: Host, dispatchers: CoroutineDispatchers, tmuxHostBridge: TerminalBridge? = null) {
+    constructor(
+        manager: TerminalManager,
+        host: Host,
+        dispatchers: CoroutineDispatchers,
+        tmuxHostBridge: TerminalBridge? = null,
+        clock: () -> Long = System::currentTimeMillis,
+        monotonicClock: () -> Long = SystemClock::elapsedRealtime,
+    ) {
         this.manager = manager
         this.host = host
         this.dispatchers = dispatchers
         this.tmuxHostBridge = tmuxHostBridge
+        this.clock = clock
+        this.monotonicClock = monotonicClock
+        shellIntegration = ShellIntegrationState(clock, monotonicClock) { manager.onCommandFinished(this, it) }
         scope = CoroutineScope(SupervisorJob() + dispatchers.default)
 
         // Load profile for this host (always returns a profile, defaulting to Default profile)
@@ -819,7 +840,7 @@ class TerminalBridge {
     }
 
     /** Creates the bridge for one window of [tmuxSession] and connects it to [transport]. */
-    internal fun createTmuxWindowBridge(transport: TmuxWindowTransport): TerminalBridge = TerminalBridge(manager, host, dispatchers, tmuxHostBridge = this).also {
+    internal fun createTmuxWindowBridge(transport: TmuxWindowTransport): TerminalBridge = TerminalBridge(manager, host, dispatchers, tmuxHostBridge = this, clock = clock, monotonicClock = monotonicClock).also {
         it.startConnection(transport)
     }
 
@@ -839,6 +860,7 @@ class TerminalBridge {
         relay = null
         transport?.let { closeTransportAsync(it) }
         notificationSessionId = java.util.UUID.randomUUID().toString()
+        shellIntegration.onNewConnection()
         authenticationFailure = null
         connecting = true
         manager.notifyBridgeStateChanged()
@@ -921,6 +943,11 @@ class TerminalBridge {
     fun onOutputReceived() {
         if (sessionAttention.onOutput()) manager.notifyBridgeStateChanged()
         tmuxHostBridge?.onOutputReceived()
+    }
+
+    /** Reads remote output that reached the terminal for shell integration marks. */
+    fun scanShellIntegration(bytes: ByteArray) {
+        shellIntegration.scan(bytes)
     }
 
     /**

@@ -460,6 +460,19 @@
 	<string name="pref_bell_notification_title">"Background notifications"</string>
 	<!-- Explains that bell notifications pop up without sound for any console other than the one being viewed. -->
 	<string name="pref_bell_notification_summary">"Show a soundless pop-up when a bell rings in a session you are not viewing."</string>
+	<!-- Settings switch title for notifications about long commands; needs shell integration marks (OSC 133) from the remote shell. -->
+	<string name="pref_command_notification_title">Notify when long commands finish</string>
+	<!-- Summary of the long-command notification switch. -->
+	<string name="pref_command_notification_summary">When the remote shell reports its commands (shell integration), notify when a long command finishes in a session you are not viewing.</string>
+	<!-- Settings row title for the minimum run time of a command before its end is notified. -->
+	<string name="pref_command_notification_threshold_title">Minimum command duration</string>
+	<!-- Summary of the minimum command duration row, used for search. -->
+	<string name="pref_command_notification_threshold_summary">Commands shorter than this many seconds are not notified</string>
+	<!-- Current value of the minimum command duration row; %1$d is a whole number of seconds. -->
+	<plurals name="pref_command_notification_threshold_value">
+		<item quantity="one">At least %d second</item>
+		<item quantity="other">At least %d seconds</item>
+	</plurals>
 
 	<!-- Preference selection to indicate use of right side of keyboard for special shortcuts. -->
 	<string name="list_keymode_right">"Use right-side keys"</string>
@@ -1839,6 +1852,8 @@
 	<string name="notification_channel_bells">Terminal bells</string>
 	<!-- Notification channel name for unexpected connection failures. -->
 	<string name="notification_channel_connections">Lost connections</string>
+	<!-- Notification channel name for long commands that finished in a session the user was not viewing. -->
+	<string name="notification_channel_finished_commands">Finished commands</string>
 	<!-- Settings row below the background connection switch that opens ConnectBot's notification channels in Android settings. -->
 	<string name="pref_notification_channels_title">Manage notification channels in settings</string>
 	<!-- Ongoing notification count of live sessions, excluding connecting and disconnected sessions. -->
@@ -1874,6 +1889,19 @@
 	<string name="notification_mark_seen">Mark seen</string>
 	<!-- Notification action suppressing further bell alerts until this connection ends. -->
 	<string name="notification_mute_bells">Mute bells</string>
+	<!-- Notification text when a command reported by shell integration succeeded; %1$s is the command line, %2$s the run time such as 4:12. Keep the check mark. -->
+	<string name="notification_command_finished">✓ %1$s finished after %2$s</string>
+	<!-- Notification text when a command succeeded but the shell did not send its command line; %1$s is the run time such as 4:12. Keep the check mark. -->
+	<string name="notification_command_finished_unnamed">✓ Command finished after %1$s</string>
+	<!-- Notification text when a command failed; %1$s is the command line, %2$d its exit status, %3$s the run time such as 0:42. Keep the cross mark. -->
+	<string name="notification_command_failed">✗ %1$s failed (exit %2$d) after %3$s</string>
+	<!-- Notification text when a command failed and the shell did not send its command line; %1$d is the exit status, %2$s the run time such as 0:42. Keep the cross mark. -->
+	<string name="notification_command_failed_unnamed">✗ Command failed (exit %1$d) after %2$s</string>
+	<!-- Collapsed group notification of one host: how many finished-command notifications it holds. -->
+	<plurals name="notification_commands_finished">
+		<item quantity="one">%d command finished</item>
+		<item quantity="other">%d commands finished</item>
+	</plurals>
 	<!-- Settings switch title for unexpected background disconnection alerts. -->
 	<string name="pref_connection_lost_notification_title">Lost connection notifications</string>
 	<!-- Settings switch summary explaining when connection failure alerts appear. -->

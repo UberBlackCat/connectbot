@@ -76,6 +76,13 @@ object PreferenceConstants {
     const val CONNECTION_LOST_NOTIFICATION: String = "connectionLostNotification"
     const val DEFAULT_BELL_VOLUME: Float = 0.25f
 
+    /** Notify when a long command reported by shell integration finishes out of view. */
+    const val COMMAND_NOTIFICATIONS: String = "commandNotifications"
+
+    /** Shortest command, in whole seconds stored as a string, that is worth a notification. */
+    const val COMMAND_NOTIFICATION_SECONDS: String = "commandNotificationSeconds"
+    const val COMMAND_NOTIFICATION_SECONDS_DEFAULT: Int = 10
+
     // Retain the historical key so saved notification opt-outs remain alert opt-outs.
     const val CONNECTION_ALERTS: String = "connPersist"
     const val NOTIFICATION_PERMISSION_REQUESTED: String = "notificationPermissionRequested"

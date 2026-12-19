@@ -1,0 +1,2 @@
+# Raw shell transcripts; keep the CR LF line endings from the PTY.
+*.txt binary

@@ -1,0 +1,11 @@
+[1m[7m%[27m[1m[0m                                                                                ]133;A]7;file://test/home/test[0m[27m[24m[Jtest@test:~% ]133;B[K[?1h=[?2004heecho hello[?1l>[?2004l
+]633;E;echo hello]133;Chello
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]133;A]7;file://test/home/test[0m[27m[24m[Jtest@test:~% ]133;B[K[?1h=[?2004hccd /tmp/shell\ test[?1l>[?2004l
+]633;E;cd /tmp/shell\\ test]133;C[1m[7m%[27m[1m[0m                                                                                ]133;D;0]133;A]7;file://test/tmp/shell%20test[0m[27m[24m[Jtest@test:/tmp/shell test% ]133;B[K[?1h=[?2004hffalse[?1l>[?2004l
+]633;E;false]133;C[1m[7m%[27m[1m[0m                                                                                ]133;D;1]133;A]7;file://test/tmp/shell%20test[0m[27m[24m[Jtest@test:/tmp/shell test% ]133;B[K[?1h=[?2004heecho 'a;b' | cat[?1l>[?2004l
+]633;E;echo 'a\x3bb' | cat]133;Ca;b
+[1m[7m%[27m[1m[0m                                                                                ]133;D;0]133;A]7;file://test/tmp/shell%20test[0m[27m[24m[Jtest@test:/tmp/shell test% ]133;B[K[?1h=[?2004hssleep 1; (exit 3)[?1l>[?2004l
+]633;E;sleep 1\x3b (exit 3)]133;C[1m[7m%[27m[1m[0m                                                                                ]133;D;3]133;A]7;file://test/tmp/shell%20test[0m[27m[24m[Jtest@test:/tmp/shell test% ]133;B[K[?1h=[?2004h[?1l>[?2004l
+[1m[7m%[27m[1m[0m                                                                                ]133;A]7;file://test/tmp/shell%20test[0m[27m[24m[Jtest@test:/tmp/shell test% ]133;B[K[?1h=[?2004hccd[?1l>[?2004l
+]633;E;cd]133;C[1m[7m%[27m[1m[0m                                                                                ]133;D;0]133;A]7;file://test/home/test[0m[27m[24m[Jtest@test:~% ]133;B[K[?1h=[?2004heexit[?1l>[?2004l
+]633;E;exit]133;C

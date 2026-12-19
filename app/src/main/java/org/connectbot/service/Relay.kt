@@ -78,6 +78,8 @@ class Relay private constructor(
             if (bridge.transport === transport) {
                 bridge.onOutputReceived()
                 bridge.terminalEmulator.writeInput(bytes, 0, bytes.size)
+                // After the emulator, so observers of a finished command see its output there.
+                bridge.scanShellIntegration(bytes)
             }
         },
     )

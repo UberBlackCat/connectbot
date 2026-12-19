@@ -63,7 +63,10 @@ import org.connectbot.data.entity.Host
 import org.connectbot.data.entity.Pubkey
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.fido2.Fido2Manager
+import org.connectbot.shellintegration.CommandNotificationPolicy
+import org.connectbot.shellintegration.ShellCommand
 import org.connectbot.sshlib.SshSigning
+import org.connectbot.tmux.TmuxWindowTransport
 import org.connectbot.transport.TransportFactory
 import org.connectbot.util.CryptoProviderState
 import org.connectbot.util.PreferenceConstants
@@ -227,6 +230,34 @@ class TerminalManager :
                 sendActivityNotification(bridge)
             }
         }
+    }
+
+    /**
+     * Route a command that [bridge] reports as finished: notify about it unless it was
+     * short, the user turned these notifications off, or its terminal is in view.
+     */
+    fun onCommandFinished(bridge: TerminalBridge, command: ShellCommand) {
+        // A tmux window has no session of its own; its host bridge stands for the connection.
+        val owner = bridge.tmuxHostBridge ?: bridge
+        val sessionId = owner.notificationSessionId
+        scope.launch(dispatchers.main) {
+            if (owner.notificationSessionId != sessionId) return@launch
+            if (!CommandNotificationPolicy.shouldNotify(command, prefs, inView = isUiVisible && consoleShows(bridge))) return@launch
+            connectionNotifier.showCommandFinished(this@TerminalManager, owner.notificationSession(), command)
+        }
+    }
+
+    /**
+     * Whether the visible console shows [bridge], whether or not our UI is visible. A tmux
+     * window is shown only while its host's console shows that window.
+     */
+    @MainThread
+    private fun consoleShows(bridge: TerminalBridge): Boolean {
+        val shown = visibleBridge
+        val hostBridge = bridge.tmuxHostBridge ?: return shown === bridge
+        if (shown !== hostBridge) return false
+        val window = (bridge.transport as? TmuxWindowTransport)?.window ?: return false
+        return hostBridge.tmuxSession.value?.shownWindow?.value == window
     }
 
     /**
