@@ -30,6 +30,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
+import org.connectbot.tmux.TmuxSessionId
+import org.connectbot.tmux.TmuxWindowId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -133,6 +135,31 @@ class ConnectionNotifierTest {
         val target = shadowOf(alert(first.id).contentIntent).savedIntent
         assertEquals(first.host.getUri(), target.data)
         assertEquals(first.id, target.getStringExtra(ConnectionNotifier.EXTRA_SESSION_ID))
+    }
+
+    @Test
+    fun bellOfATmuxWindowOpensTheWindowThatRangLastInItsSession() = runTest(dispatcher) {
+        notifier.updateSessions(service, listOf(first))
+        notifier.showActivityNotification(service, first, TmuxWindowId(3), TmuxSessionId(2))
+        advanceUntilIdle()
+        var target = shadowOf(alert(first.id).contentIntent).savedIntent
+        assertEquals(3, target.getIntExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
+        assertEquals(2, target.getIntExtra(ConnectionNotifier.EXTRA_TMUX_SESSION, -1))
+        assertEquals(first.id, target.getStringExtra(ConnectionNotifier.EXTRA_SESSION_ID))
+
+        // One alert per connection: a later bell in another window takes it over.
+        notifier.showActivityNotification(service, first, TmuxWindowId(5), TmuxSessionId(0))
+        advanceUntilIdle()
+        target = shadowOf(alert(first.id).contentIntent).savedIntent
+        assertEquals(5, target.getIntExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
+        assertEquals(0, target.getIntExtra(ConnectionNotifier.EXTRA_TMUX_SESSION, -1))
+
+        // The host's own terminal rang: no tab.
+        notifier.showActivityNotification(service, first)
+        advanceUntilIdle()
+        target = shadowOf(alert(first.id).contentIntent).savedIntent
+        assertFalse(target.hasExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW))
+        assertFalse(target.hasExtra(ConnectionNotifier.EXTRA_TMUX_SESSION))
     }
 
     @Test

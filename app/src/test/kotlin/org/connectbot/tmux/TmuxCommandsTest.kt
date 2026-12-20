@@ -164,6 +164,8 @@ class TmuxCommandsTest {
         assertEquals("rename-session -t '\$1' -- '-my ##1 it'\\''s'", TmuxCommands.renameSession(TmuxSessionId(1), "-my #1 it's"))
         assertEquals("new-session -d -P -F '#{session_id}' -s 'build ##2'", TmuxCommands.newSession("build #2"))
         assertEquals("display-message -p '#{session_id}'", TmuxCommands.attachedSession())
+        assertEquals("list-windows -t '\$2' -F '${TmuxCommands.WINDOW_FORMAT}'", TmuxCommands.listWindows(TmuxSessionId(2)))
+        assertEquals("list-windows -F '${TmuxCommands.WINDOW_FORMAT}'", TmuxCommands.listWindows())
     }
 
     @Test

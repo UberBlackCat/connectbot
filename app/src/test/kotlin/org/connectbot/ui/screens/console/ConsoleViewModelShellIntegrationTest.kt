@@ -38,6 +38,8 @@ import org.connectbot.terminal.TerminalEmulator
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
 import org.connectbot.tmux.TmuxPrefix
+import org.connectbot.tmux.TmuxSessionId
+import org.connectbot.tmux.TmuxSessionRef
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowId
 import org.junit.After
@@ -55,6 +57,9 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import java.util.UUID
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.intrinsics.COROUTINE_SUSPENDED
+import kotlin.coroutines.resume
 
 /** What the console offers from shell integration, always for the terminal it shows. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -69,6 +74,7 @@ class ConsoleViewModelShellIntegrationTest {
     private val session = mock(TmuxControlSession::class.java)
     private val windows = MutableStateFlow<List<TmuxWindow>>(emptyList())
     private val shown = MutableStateFlow<TmuxWindowId?>(null)
+    private val current = MutableStateFlow<TmuxSessionRef?>(null)
 
     @Before
     fun setUp() {
@@ -85,7 +91,7 @@ class ConsoleViewModelShellIntegrationTest {
         `when`(session.shownWindow).thenReturn(shown)
         `when`(session.activity).thenReturn(MutableStateFlow(emptyMap()))
         `when`(session.prefix).thenReturn(TmuxPrefix())
-        `when`(session.currentSession).thenReturn(MutableStateFlow(null))
+        `when`(session.currentSession).thenReturn(current)
         doAnswer {
             shown.value = it.arguments[0] as TmuxWindowId?
             null
@@ -404,6 +410,112 @@ class ConsoleViewModelShellIntegrationTest {
         assertEquals(listOf<TmuxWindowId?>(TmuxWindowId(1)), shownRequests)
         assertEquals(TmuxWindowId(1), viewModel.uiState.value.tmux?.selectedWindow)
         assertNull(requests.value)
+    }
+
+    @Test
+    fun notificationTabWinsOverAWindowOpenedJustBefore() = runTest {
+        val host = bridge(UUID(0, 1), tmuxSession = session)
+        val (w0, w1, w5) = listOf(window(0), window(1), window(5))
+        windows.value = listOf(w0)
+        `when`(session.newWindow()).thenReturn(TmuxWindowId(5))
+        val viewModel = viewModel(host)
+        // "+": tmux has not announced the new window yet.
+        viewModel.newTmuxWindow()
+        advanceUntilIdle()
+
+        // The user taps a notification of window 1, which the tabs show with the new window.
+        windows.value = listOf(w0, w1, w5)
+        requests.value = TerminalManager.TmuxWindowRequest(host, TmuxWindowId(1))
+        advanceUntilIdle()
+
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(1), shown.value)
+        assertNull(requests.value)
+    }
+
+    @Test
+    fun windowOpenedBeforeANotificationTapDoesNotTakeOverItsTab() = runTest {
+        val host = bridge(UUID(0, 1), tmuxSession = session)
+        val (w0, w1, w5) = listOf(window(0), window(1), window(5))
+        windows.value = listOf(w0, w1)
+        // tmux's reply to new-window is still on its way.
+        var reply: Continuation<Any?>? = null
+        `when`(session.newWindow()).thenAnswer { invocation ->
+            @Suppress("UNCHECKED_CAST")
+            reply = invocation.rawArguments.last() as Continuation<Any?>
+            COROUTINE_SUSPENDED
+        }
+        val viewModel = viewModel(host)
+        viewModel.newTmuxWindow()
+        advanceUntilIdle()
+
+        // tmux answers "+" only after the user tapped the notification of window 1.
+        requests.value = TerminalManager.TmuxWindowRequest(host, TmuxWindowId(1))
+        advanceUntilIdle()
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+        reply!!.resume(TmuxWindowId(5))
+        windows.value = listOf(w0, w1, w5)
+        advanceUntilIdle()
+
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(1), shown.value)
+    }
+
+    @Test
+    fun notificationOfAnotherTmuxSessionMovesBackAndShowsItsWindow() = runTest {
+        val host = bridge(UUID(0, 1), tmuxSession = session)
+        current.value = TmuxSessionRef(TmuxSessionId(0), "main")
+        windows.value = listOf(window(0), window(1))
+        val (w6, w7) = listOf(window(6), window(7))
+        `when`(session.switchToWindow(TmuxSessionId(1), TmuxWindowId(7))).thenAnswer {
+            // As the engine announces a switch: the windows first, then the session.
+            windows.value = listOf(w6, w7)
+            current.value = TmuxSessionRef(TmuxSessionId(1), "work")
+            true
+        }
+        val viewModel = viewModel(host)
+
+        requests.value = TerminalManager.TmuxWindowRequest(host, TmuxWindowId(7), TmuxSessionId(1))
+        advanceUntilIdle()
+
+        assertSame(w7.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(7), shown.value)
+        assertEquals(TmuxSessionId(1), viewModel.uiState.value.tmux?.currentSession?.id)
+        assertNull(requests.value)
+    }
+
+    @Test
+    fun notificationNeverShowsAWindowOfAnotherSessionByItsId() = runTest {
+        val host = bridge(UUID(0, 1), tmuxSession = session)
+        current.value = TmuxSessionRef(TmuxSessionId(0), "main")
+        val (w0, w1) = listOf(window(0), window(1))
+        windows.value = listOf(w0, w1)
+        // Window 1 of session 1 is gone; session 0 has a window with that ID (a linked window, or a restarted server).
+        `when`(session.switchToWindow(TmuxSessionId(1), TmuxWindowId(1))).thenReturn(false)
+        val viewModel = viewModel(host)
+
+        requests.value = TerminalManager.TmuxWindowRequest(host, TmuxWindowId(1), TmuxSessionId(1))
+        advanceUntilIdle()
+
+        verify(session).switchToWindow(TmuxSessionId(1), TmuxWindowId(1))
+        assertSame("The console stays on the window it showed", w0.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(0), shown.value)
+        assertNull(requests.value)
+    }
+
+    @Test
+    fun notificationOfTheShownSessionSelectsItsWindowWithoutMoving() = runTest {
+        val host = bridge(UUID(0, 1), tmuxSession = session)
+        current.value = TmuxSessionRef(TmuxSessionId(3), "main")
+        val w1 = window(1)
+        windows.value = listOf(window(0), w1)
+        val viewModel = viewModel(host)
+
+        requests.value = TerminalManager.TmuxWindowRequest(host, TmuxWindowId(1), TmuxSessionId(3))
+        advanceUntilIdle()
+
+        assertSame(w1.bridge, viewModel.uiState.value.terminalBridge)
+        verify(session, never()).switchToWindow(TmuxSessionId(3), TmuxWindowId(1))
     }
 
     private fun TestScope.viewModel(vararg hosts: TerminalBridge): ConsoleViewModel {

@@ -67,6 +67,7 @@ import org.connectbot.data.entity.Host
 import org.connectbot.fido2.Fido2Manager
 import org.connectbot.service.ConnectionNotifier
 import org.connectbot.service.TerminalManager
+import org.connectbot.tmux.TmuxSessionId
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.components.DisconnectAllDialog
 import org.connectbot.ui.navigation.NavDestinations
@@ -98,6 +99,7 @@ class MainActivity : AppCompatActivity() {
     private var notificationSessionId: String? = null
     private var notificationReconnect = false
     private var notificationTmuxWindow: TmuxWindowId? = null
+    private var notificationTmuxSession: TmuxSessionId? = null
     private var pendingHostConnection: Host? by mutableStateOf(null)
 
     // Holds the host waiting for permission result; not compose state so it doesn't trigger navigation.
@@ -169,6 +171,7 @@ class MainActivity : AppCompatActivity() {
             notificationSessionId = savedInstanceState.getString(ConnectionNotifier.EXTRA_SESSION_ID)
             notificationReconnect = savedInstanceState.getBoolean(ConnectionNotifier.EXTRA_RECONNECT)
             notificationTmuxWindow = tmuxWindowExtra(savedInstanceState.getInt(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
+            notificationTmuxSession = tmuxSessionExtra(savedInstanceState.getInt(ConnectionNotifier.EXTRA_TMUX_SESSION, -1))
             savedInstanceState.getString(STATE_SELECTED_URI)?.let {
                 requestedUri = it.toUri()
             }
@@ -427,6 +430,7 @@ class MainActivity : AppCompatActivity() {
         notificationSessionId = intent?.getStringExtra(ConnectionNotifier.EXTRA_SESSION_ID)
         notificationReconnect = intent?.getBooleanExtra(ConnectionNotifier.EXTRA_RECONNECT, false) == true
         notificationTmuxWindow = tmuxWindowExtra(intent?.getIntExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1) ?: -1)
+        notificationTmuxSession = tmuxSessionExtra(intent?.getIntExtra(ConnectionNotifier.EXTRA_TMUX_SESSION, -1) ?: -1)
         if (intent?.action == DISCONNECT_ACTION) {
             Timber.d("handleIntent: DISCONNECT_ACTION, showing disconnect dialog")
             showDisconnectAllDialog = true
@@ -493,6 +497,7 @@ class MainActivity : AppCompatActivity() {
         outState.putString(ConnectionNotifier.EXTRA_SESSION_ID, notificationSessionId)
         outState.putBoolean(ConnectionNotifier.EXTRA_RECONNECT, notificationReconnect)
         notificationTmuxWindow?.let { outState.putInt(ConnectionNotifier.EXTRA_TMUX_WINDOW, it.value) }
+        notificationTmuxSession?.let { outState.putInt(ConnectionNotifier.EXTRA_TMUX_SESSION, it.value) }
         requestedUri?.let {
             outState.putString(STATE_SELECTED_URI, it.toString())
         }
@@ -520,9 +525,11 @@ class MainActivity : AppCompatActivity() {
         val sessionId = notificationSessionId
         val reconnect = notificationReconnect
         val tmuxWindow = notificationTmuxWindow
+        val tmuxSession = notificationTmuxSession
         notificationSessionId = null
         notificationReconnect = false
         notificationTmuxWindow = null
+        notificationTmuxSession = null
 
         lifecycleScope.launch {
             try {
@@ -541,7 +548,7 @@ class MainActivity : AppCompatActivity() {
                     if (reconnect) manager.reconnectFromNotification(bridge, sessionId)
                 }
                 // tmux window IDs stay with their window while the server runs, also across a reconnect.
-                tmuxWindow?.let { manager.requestTmuxWindow(bridge, it) }
+                tmuxWindow?.let { manager.requestTmuxWindow(bridge, it, tmuxSession) }
 
                 controller.navigateToConsole(bridge.host.id)
             } catch (e: Exception) {
@@ -551,6 +558,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun tmuxWindowExtra(value: Int): TmuxWindowId? = value.takeIf { it >= 0 }?.let(::TmuxWindowId)
+
+    private fun tmuxSessionExtra(value: Int): TmuxSessionId? = value.takeIf { it >= 0 }?.let(::TmuxSessionId)
 
     private fun createShortcutAndFinish(host: Host, color: String?, iconStyle: IconStyle) {
         try {

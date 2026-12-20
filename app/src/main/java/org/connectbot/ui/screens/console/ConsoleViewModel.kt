@@ -253,7 +253,16 @@ class ConsoleViewModel @Inject constructor(
 
         /** Window opened by the user that tmux has not announced yet; shown once it appears. */
         var pending: TmuxWindowId? = null
+
+        /** A notification's window in another tmux session, shown once the client moved there. */
+        var awaited: AwaitedWindow? = null
+
+        /** Grows with every notification whose window the console took, see [newTmuxWindow]. */
+        var notifications = 0
     }
+
+    /** [window] of [session], awaited while the client moves there from the session [from]. */
+    private class AwaitedWindow(val from: TmuxSessionId?, val session: TmuxSessionId, val window: TmuxWindowId)
 
     private val tmuxSelections = WeakHashMap<TmuxControlSession, TmuxSelection>()
 
@@ -598,10 +607,14 @@ class ConsoleViewModel @Inject constructor(
         }
         val memory = tmuxSelections.getOrPut(update.session) { TmuxSelection() }
         val ids = update.windows.map { it.id }
-        // A notification's window, taken here so that no other tab is shown first, such as after a reconnect.
+        // A notification's window, taken here so that no other tab is shown first, such as after a
+        // reconnect; only in the tmux session it belonged to.
         val request = terminalManager?.tmuxWindowRequest?.value?.takeIf {
-            consoleVisible.value && !_uiState.value.isLoading && it.hostBridge === update.hostBridge && it.window in ids
+            consoleVisible.value && !_uiState.value.isLoading && it.hostBridge === update.hostBridge && it.window in ids &&
+                (it.session == null || it.session == update.current?.id)
         }?.takeIf { terminalManager?.takeTmuxWindowRequest(it) == true }
+        if (request != null) memory.notifications++
+        val awaited = awaitedWindow(memory, update, ids)
         val selected = memory.selected
         val pending = memory.pending
         val hostId = update.hostBridge.host.id
@@ -609,12 +622,22 @@ class ConsoleViewModel @Inject constructor(
         val previous = lastTmuxWindows[hostId].takeIf { selected == null }
         val target = when {
             ids.isEmpty() -> null
+
+            // The user tapped the notification after opening the pending window.
+            request != null -> request.window.also { memory.pending = null }
+
+            awaited != null -> awaited.also { memory.pending = null }
+
             pending != null && pending in ids -> pending.also { memory.pending = null }
-            request != null -> request.window
+
             selected != null && selected in ids -> selected
+
             selected != null -> tmuxNeighbourWindow(memory.order, ids, selected)
+
             previous != null && previous in ids -> previous
+
             update.shown != null && update.shown in ids -> update.shown
+
             else -> ids.first()
         }
         memory.select(target)
@@ -639,6 +662,31 @@ class ConsoleViewModel @Inject constructor(
         }
         sizeTmuxWindow(update.session, target, update.shown)
         syncTmuxSessionsJob()
+    }
+
+    /**
+     * The window a notification moved the client to another session for, once [update] shows
+     * that session with the window among [ids]; then, or once it is clear that the window will
+     * not come, it is no longer awaited. The engine lists a session's windows before it names
+     * the session, so its list tells whether the tabs are only behind.
+     */
+    private fun awaitedWindow(memory: TmuxSelection, update: TmuxUpdate, ids: List<TmuxWindowId>): TmuxWindowId? {
+        val awaited = memory.awaited ?: return null
+        val current = update.current?.id
+        return when {
+            // The client has not moved yet.
+            current == awaited.from -> null
+
+            current == awaited.session && awaited.window in ids -> awaited.window.also { memory.awaited = null }
+
+            current == awaited.session && update.session.windows.value.any { it.id == awaited.window } -> null
+
+            // Gone meanwhile, or the client moved elsewhere: the console stays where it is.
+            else -> {
+                memory.awaited = null
+                null
+            }
+        }
     }
 
     /**
@@ -753,20 +801,57 @@ class ConsoleViewModel @Inject constructor(
 
     /**
      * Shows the tmux window that [request] asks for once this console shows its host and
-     * knows the host's windows, like a tap on its tab. A window that no longer exists
-     * leaves the tabs as they are; so does a host that does not run in control mode.
-     * While the host connects or reconnects, control mode is not attached yet, so the
-     * request waits.
+     * knows the host's windows, like a tap on its tab. A window of another tmux session is
+     * shown after the client moved back to that session, if both still exist; a window is
+     * never looked up by its ID in another session than its own. A window or session that
+     * no longer exists leaves the tabs as they are; so does a host that does not run in
+     * control mode. While the host connects or reconnects, control mode is not attached
+     * yet, so the request waits.
      */
     private fun applyTmuxWindowRequest(manager: TerminalManager, request: TerminalManager.TmuxWindowRequest, state: ConsoleUiState) {
         val host = state.bridges.getOrNull(state.currentBridgeIndex)
         if (state.isLoading || host == null || host !== request.hostBridge) return
         val tmux = state.currentTmux
+        val current = tmux?.currentSession?.id
         when {
-            // An empty list means tmux has not reported the windows yet.
-            tmux != null && tmux.windows.isNotEmpty() -> if (manager.takeTmuxWindowRequest(request)) selectTmuxWindow(request.window)
+            // An empty list means tmux has not reported the windows yet; without the session's
+            // name, which follows the windows, the windows' session is not known yet.
+            tmux == null || tmux.windows.isEmpty() || (request.session != null && current == null) -> {
+                if (tmux == null && !canAttachTmux(host)) manager.takeTmuxWindowRequest(request)
+            }
 
-            tmux == null && !canAttachTmux(host) -> manager.takeTmuxWindowRequest(request)
+            // The tabs are behind the engine: the update that brings the window takes the request.
+            tmux.windows.none { it.id == request.window } && tmux.session.windows.value.any { it.id == request.window } -> Unit
+
+            !manager.takeTmuxWindowRequest(request) -> Unit
+
+            request.session == null || request.session == current -> {
+                tmuxSelections.getOrPut(tmux.session) { TmuxSelection() }.notifications++
+                selectTmuxWindow(request.window)
+            }
+
+            else -> showTmuxWindowOfSession(tmux.session, current, request.session, request.window)
+        }
+    }
+
+    /** Moves the client of [engine] from the tmux session [from] to [session] and shows [window], if both still exist. */
+    private fun showTmuxWindowOfSession(engine: TmuxControlSession, from: TmuxSessionId?, session: TmuxSessionId, window: TmuxWindowId) {
+        val memory = tmuxSelections.getOrPut(engine) { TmuxSelection() }
+        memory.notifications++
+        // Set before the switch, so that the update that follows it finds the window to show.
+        val awaited = AwaitedWindow(from, session, window)
+        memory.awaited = awaited
+        viewModelScope.launch {
+            val moved = try {
+                withContext(dispatchers.io) { engine.switchToWindow(session, window) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "Could not show tmux window %s of session %s", window, session)
+                false
+            }
+            // Gone meanwhile: the console stays where it is, as for a closed window.
+            if (!moved && memory.awaited === awaited) memory.awaited = null
         }
     }
 
@@ -809,17 +894,25 @@ class ConsoleViewModel @Inject constructor(
         return copyableCommandOutput(bridge.terminalEmulator.getLastCommandOutput())
     }
 
-    /** Opens a new tmux window on the current host and shows it once tmux announced it. */
+    /**
+     * Opens a new tmux window on the current host and shows it once tmux announced it, unless
+     * the console showed the window of a tapped notification meanwhile.
+     */
     fun newTmuxWindow() {
         val session = _uiState.value.currentTmux?.session ?: return
+        val memory = tmuxSelections.getOrPut(session) { TmuxSelection() }
+        val notifications = memory.notifications
         viewModelScope.launch {
             try {
                 val window = withContext(dispatchers.io) { session.newWindow() }
                 val tmux = _uiState.value.currentTmux
-                if (tmux?.session === session && tmux.windows.any { it.id == window }) {
-                    selectTmuxWindow(window)
-                } else {
-                    tmuxSelections.getOrPut(session) { TmuxSelection() }.pending = window
+                when {
+                    // The user tapped a notification meanwhile: its window stays shown.
+                    memory.notifications != notifications -> Unit
+
+                    tmux?.session === session && tmux.windows.any { it.id == window } -> selectTmuxWindow(window)
+
+                    else -> memory.pending = window
                 }
             } catch (e: CancellationException) {
                 throw e

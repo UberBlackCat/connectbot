@@ -18,6 +18,7 @@
 package org.connectbot.tmux
 
 import android.app.Application
+import android.content.ClipboardManager
 import android.os.Looper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -69,6 +70,7 @@ import org.mockito.Mockito.never
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.`when`
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
@@ -208,6 +210,26 @@ class TmuxControlSessionTest {
         val text = emulatorText(window(0).bridge)
         assertFalse(text, "early" in text)
         assertTrue(text, text.endsWith("late"))
+    }
+
+    @Test
+    fun clipboardWritesOfAWindowThatIsNotShownReachTheClipboard() = runTest(io) {
+        val clipboard = checkNotNull(RuntimeEnvironment.getApplication().getSystemService(ClipboardManager::class.java))
+        `when`(manager.getSystemService(ClipboardManager::class.java)).thenReturn(clipboard)
+        // An OSC 52 tmux sent before the capture is history, not a new copy: it is not replayed.
+        attachTwoWindows(beforeCapture = { feed("%output %0 \\033]52;c;b2xk\\007") })
+        session.showWindow(TmuxWindowId(0))
+        runCurrent()
+        assertFalse(emulatorText(window(0).bridge).contains("]52;"))
+
+        // `printf '\e]52;c;%s\a' "$(printf hi | base64)"` in window 1, which is not shown.
+        feed("%output %2 \\033]52;c;aGk=\\007")
+        val background = window(1).bridge
+        assertTrue(emulatorText(background).endsWith("\u001b]52;c;aGk=\u0007"))
+        // termlib decodes it and hands the text to the window's bridge, which copies it as the shown one would.
+        clipboardOf(background.terminalEmulator)("hi")
+        settle()
+        assertEquals("hi", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
     }
 
     @Test
@@ -354,7 +376,7 @@ class TmuxControlSessionTest {
         assertEquals(listOf(TmuxWindowId(0), TmuxWindowId(1)), session.windows.value.map { it.id })
         assertFalse(window(1).bridge.isDisconnected)
         assertNull(finished)
-        assertTrue("%layout-change @0 x\r\n%window-close @1\r\n%exit" in emulatorText(window(0).bridge))
+        assertTrue("%layout-change @0 x$ROW%window-close @1$ROW%exit" in emulatorText(window(0).bridge))
     }
 
     @Test
@@ -480,12 +502,189 @@ class TmuxControlSessionTest {
         // However tall the terminal is: in a two-row region at the top, h1 leaves for the scrollback
         // at the second line feed, h2 and h3 at the two after the last row; then the pane's rows start at row 1.
         val text = TmuxControlSession.screen(lines, emptyList(), state).decodeToString()
-        assertTrue(text, text.startsWith(RESET_SCREEN + "\u001b[1;2rh1\r\nh2\r\nh3\u001b[0m\r\n\r\n\u001b[rs1\r\ns2\u001b[0m"))
+        assertTrue(text, text.startsWith(RESET_SCREEN + "\u001b[1;2rh1${ROW}h2${ROW}h3\u001b[0m\r\n\r\n\u001b[rs1${ROW}s2\u001b[0m"))
         assertTrue(text, text.endsWith("\u001b[2;1H\u001b[?25h"))
 
         // Without history, nothing is pushed and the scrollback is kept.
         val screenOnly = TmuxControlSession.screen(lines.takeLast(2), emptyList(), state, withHistory = false).decodeToString()
-        assertTrue(screenOnly, screenOnly.startsWith("\u001b[?1049l\u001b[!p\u001b[H\u001b[2Js1\r\ns2\u001b[0m"))
+        assertTrue(screenOnly, screenOnly.startsWith("\u001b[?1049l\u001b[!p\u001b[H\u001b[2Js1${ROW}s2\u001b[0m"))
+    }
+
+    @Test
+    fun capturedRowsStartOnTheDefaultBackgroundAndKeepTheColoursTmuxCarriedOver() {
+        // capture-pane -e resets nothing at the end of a row: "green" ends on a green background,
+        // which must not fill the unused cells of "plain", and tmux draws "more" in the red that
+        // "red" left set.
+        val rows = listOf("\u001b[42mgreen", "plain", "\u001b[31mred", "more")
+        for (alternate in listOf(false, true)) {
+            val saved = if (alternate) rows else emptyList()
+            val modes = TmuxControlSession.PaneModes(alternateOn = alternate)
+            val text = TmuxControlSession.screen(
+                rows.map { it.encodeToByteArray() },
+                saved.map { it.encodeToByteArray() },
+                TmuxControlSession.PaneInfo(TmuxPaneId(0), TmuxWindowId(0), true, 80, 4, 0, 3, true, modes),
+            ).decodeToString()
+            val pen = PenModel()
+            // The rows of the screen shown last: on the alternate screen, after the saved main screen.
+            pen.run(if (alternate) text.substringAfter("\u001b[?1049h") else text)
+            assertEquals("$alternate", listOf<Int?>(null, null, null, null), pen.rowFill.takeLast(4))
+            assertEquals("$alternate", listOf(null, null, 31, 31), pen.rowForeground.takeLast(4))
+            assertEquals("$alternate", listOf("green", "plain", "red", "more"), pen.rowText.takeLast(4))
+        }
+    }
+
+    /**
+     * What a terminal does with the colours of the sequences [TmuxControlSession.screen] writes:
+     * a line feed and `ESC [ 2 K` fill a row with the current background, and SGR sets the pen.
+     * As in libvterm, `ESC 7` and entering the alternate screen (1049) save the position and the
+     * pen into one slot, which `ESC 8` and leaving the alternate screen restore.
+     */
+    private class PenModel {
+        var foreground: Int? = null
+        var background: Int? = null
+
+        /** The cursor, counted from 0, as far as [screen][TmuxControlSession.screen] moves it. */
+        var row = 0
+        var column = 0
+
+        /** The one slot `ESC 7`, `ESC 8` and the alternate screen (1049) share: position and pen. */
+        private var saved = listOf<Int?>(0, 0, null, null)
+
+        /** Background of each row's unused cells, foreground of its first character, its text. */
+        val rowFill = mutableListOf<Int?>(null)
+        val rowForeground = mutableListOf<Int?>(null)
+        val rowText = mutableListOf("")
+
+        fun run(text: String) {
+            var i = 0
+            while (i < text.length) {
+                val c = text[i]
+                when {
+                    c == '\u001b' && text.getOrNull(i + 1) == '[' -> {
+                        var end = i + 2
+                        while (text[end].code !in 0x40..0x7e) end++
+                        csi(text.substring(i + 2, end), text[end])
+                        i = end
+                    }
+
+                    c == '\u001b' && text.getOrNull(i + 1) == '7' -> {
+                        save()
+                        i++
+                    }
+
+                    c == '\u001b' && text.getOrNull(i + 1) == '8' -> {
+                        restore()
+                        i++
+                    }
+
+                    // Other two-byte escapes, such as the keypad modes, leave the colours alone.
+                    c == '\u001b' -> i++
+
+                    c == '\n' -> {
+                        row++
+                        rowFill += background
+                        rowForeground += null
+                        rowText += ""
+                    }
+
+                    c == '\r' -> column = 0
+
+                    else -> {
+                        column++
+                        if (rowText[rowText.lastIndex].isEmpty()) rowForeground[rowForeground.lastIndex] = foreground
+                        rowText[rowText.lastIndex] += c
+                    }
+                }
+                i++
+            }
+        }
+
+        private fun save() {
+            saved = listOf(row, column, foreground, background)
+        }
+
+        private fun restore() {
+            row = saved[0]!!
+            column = saved[1]!!
+            foreground = saved[2]
+            background = saved[3]
+        }
+
+        private fun csi(parameters: String, final: Char) {
+            when (final) {
+                'H' -> {
+                    val position = parameters.split(';').map { it.toIntOrNull() ?: 1 }
+                    row = position.getOrElse(0) { 1 } - 1
+                    column = position.getOrElse(1) { 1 } - 1
+                }
+
+                // The scroll region also homes the cursor.
+                'r' -> {
+                    row = 0
+                    column = 0
+                }
+
+                'h' -> if (parameters == "?1049") save()
+
+                'l' -> if (parameters == "?1049") restore()
+
+                'm' -> for (p in parameters.split(';').map { it.toIntOrNull() ?: 0 }) {
+                    when (p) {
+                        0 -> {
+                            foreground = null
+                            background = null
+                        }
+
+                        in 30..37 -> foreground = p
+
+                        39 -> foreground = null
+
+                        in 40..47 -> background = p
+
+                        49 -> background = null
+                    }
+                }
+
+                'K' -> if (parameters == "2") rowFill[rowFill.lastIndex] = background
+
+                // A cleared screen starts the rows again.
+                'J' -> if (parameters == "2") {
+                    rowFill.clear()
+                    rowFill += background
+                    rowForeground.clear()
+                    rowForeground += null
+                    rowText.clear()
+                    rowText += ""
+                }
+            }
+        }
+    }
+
+    @Test
+    fun leavingACapturedAlternateScreenRestoresTheCursorAndPenTheProgramSaved() {
+        // vim saved the cursor at row 3, column 6 when it entered the alternate screen; its last row is red.
+        val modes = TmuxControlSession.PaneModes(alternateOn = true, alternateSavedX = 5, alternateSavedY = 2)
+        val text = TmuxControlSession.screen(
+            listOf("~", "\u001b[31m-- INSERT --").map { it.encodeToByteArray() },
+            listOf("$ vim", "").map { it.encodeToByteArray() },
+            TmuxControlSession.PaneInfo(TmuxPaneId(0), TmuxWindowId(0), true, 80, 2, 0, 1, true, modes),
+        ).decodeToString()
+        val pen = PenModel()
+        // The program quits after the attach.
+        pen.run(text + "\u001b[?1049l")
+        assertEquals(2 to 5, pen.row to pen.column)
+        assertEquals(null to null, pen.foreground to pen.background)
+
+        // On the main screen, a stray restore finds what a reset terminal has: the top, the default pen.
+        val main = TmuxControlSession.screen(
+            listOf("\u001b[41mred", "plain").map { it.encodeToByteArray() },
+            emptyList(),
+            TmuxControlSession.PaneInfo(TmuxPaneId(0), TmuxWindowId(0), true, 80, 2, 5, 1, true),
+        ).decodeToString()
+        val plain = PenModel()
+        plain.run(main + "\u001b8")
+        assertEquals(0 to 0, plain.row to plain.column)
+        assertEquals(null to null, plain.foreground to plain.background)
     }
 
     @Test
@@ -526,8 +725,11 @@ class TmuxControlSessionTest {
         @Suppress("UNCHECKED_CAST")
         val bell = emulatorCallbacks.getValue(windowBridge.terminalEmulator).single { it is Function0<*> } as () -> Unit
         bell()
-        verify(manager).onBell(hostBridge)
-        verify(manager, never()).onBell(windowBridge)
+        // The manager stands the host bridge in for it and names the window and its session.
+        verify(manager).onBell(windowBridge)
+        val transport = windowBridge.transport as TmuxWindowTransport
+        assertEquals(TmuxWindowId(0), transport.window)
+        assertEquals(TmuxSessionId(0), transport.tmuxSession)
 
         windowBridge.onOutputReceived()
         assertTrue(hostBridge.sessionAttention.snapshot().unreadOutput)
@@ -564,9 +766,9 @@ class TmuxControlSessionTest {
         assertTrue(text, text.startsWith(RESET_SCREEN))
         // History rows go through the two-row region into the scrollback, then the screen from the top.
         val pushed = text.removePrefix(RESET_SCREEN + "\u001b[1;2r")
-        val historyRows = pushed.substringBefore("\u001b[0m\r\n\r\n\u001b[r").split("\r\n")
+        val historyRows = pushed.substringBefore("\u001b[0m\r\n\r\n\u001b[r").split(ROW)
         assertEquals(TmuxControlSession.HISTORY_LINES, historyRows.size)
-        val screenRows = pushed.substringAfter("\u001b[0m\r\n\r\n\u001b[r").substringBefore("\u001b[0m").split("\r\n")
+        val screenRows = pushed.substringAfter("\u001b[0m\r\n\r\n\u001b[r").substringBefore("\u001b[0m").split(ROW)
         assertEquals(24, screenRows.size)
         val rows = (historyRows + screenRows).map { it.trimEnd() }
         // tmux captured 3977..5000 and the prompt: every number once, in order, none missing.
@@ -591,12 +793,12 @@ class TmuxControlSessionTest {
         val main = text.removePrefix(RESET_SCREEN).substringBefore("\u001b[0m\u001b[")
         val alternate = text.substringAfter("\u001b[?1049h\u001b[H")
         assertTrue(main, "seq 1 100 | less" in main)
-        val mainRows = main.replace(Regex("\u001b\\[[0-9;]*[A-Za-z]"), "\n").split(Regex("\r?\n")).map { it.trim() }
+        val mainRows = main.replace(Regex("\u001b(\\[[0-9;]*[A-Za-z]|[78])"), "\n").split(Regex("\r?\n")).map { it.trim() }
         assertTrue(main, mainRows.containsAll((1..30).map { "$it" }))
         // The main screen is left with the cursor tmux saved for it (row 24, column 1).
         assertTrue(text, "\u001b[0m\u001b[24;1H\u001b[?1049h\u001b[H" in text)
         // less: application cursor keys and keypad on, its pager screen drawn on the alternate screen.
-        val altRows = alternate.substringBefore("\u001b[0m\u001b[?1h").split("\r\n").map { it.trimEnd() }
+        val altRows = alternate.substringBefore("\u001b[0m\u001b[?1h").split(ROW).map { it.trimEnd() }
         assertEquals(24, altRows.size)
         assertEquals((1..23).map { "$it" }, altRows.take(23))
         assertTrue(alternate, "\u001b[?1h\u001b=" in alternate)
@@ -922,6 +1124,88 @@ class TmuxControlSessionTest {
     }
 
     @Test
+    fun terminalRepliesLeaveAPendingPrefixWaiting() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        val commands = mutableListOf<TmuxPrefixCommand>()
+        engineScope.launch { session.prefix.commands.collect { commands += it } }
+        runCurrent()
+        val keyboard = keyboardOf(window(0).bridge.terminalEmulator)
+        sent.clear()
+
+        keyboard(CTRL_J)
+        runCurrent()
+        // Meanwhile the program in the pane asked for the device attributes and the cursor position.
+        keyboard("\u001b[?1;2c\u001b[5;10R".encodeToByteArray())
+        runCurrent()
+        assertTrue("A reply is no key after the prefix", session.prefix.pending.value)
+        // The replies reach the pane as they are, without the prefix.
+        assertEquals(listOf("send-keys -H -t %0 1b 5b 3f 31 3b 32 63 1b 5b 35 3b 31 30 52"), sent)
+
+        keyboard("c".encodeToByteArray())
+        runCurrent()
+        assertEquals(listOf<TmuxPrefixCommand>(TmuxPrefixCommand.NewWindow), commands)
+        assertEquals(1, sent.size)
+        assertFalse(session.prefix.pending.value)
+    }
+
+    @Test
+    fun aReplyWrittenWhileAKeyBarKeyIsDispatchedIsNoKey() = runTest(io) {
+        attachTwoWindows()
+        session.prefix.use(TmuxPrefixKey.parse("C-j"))
+        val bridge = window(0).bridge
+        val emulator = bridge.terminalEmulator
+        val keyboard = keyboardOf(emulator)
+        val reply = "\u001b[5;10R".encodeToByteArray()
+        // The program asked for the cursor position just before the user pressed Enter on the key bar:
+        // termlib writes the answer while the app still dispatches the key.
+        doAnswer {
+            keyboard(reply)
+            keyboard(libvtermKey(it.arguments[1] as Int))
+            null
+        }.`when`(emulator).dispatchKey(anyInt(), anyInt())
+        sent.clear()
+
+        keyboard(CTRL_J)
+        runCurrent()
+        bridge.sendConfiguredKey("enter")
+        settle()
+
+        // The answer reaches the pane alone; the prefix waits for the key, which follows it.
+        assertEquals(listOf("send-keys -H -t %0 1b 5b 35 3b 31 30 52", "send-keys -H -t %0 0a 0d"), sent)
+        assertFalse(session.prefix.pending.value)
+    }
+
+    @Test
+    fun outputWaitingForTheEngineIsBoundedLikeTheWindowQueue() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+        // tmux announces a window: the engine waits for its listing and handles no output meanwhile.
+        feed("%window-add @3")
+        assertEquals(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState(TmuxWindowId(3))), sent)
+        val chunk = "x".repeat(64 * 1024)
+        repeat(24) { feed("%output %2 $chunk") }
+
+        // The connection is read on, but no more than the window's own bound waits for the engine.
+        val limit = TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES
+        val waiting = session.unhandledOutputBytes(TmuxPaneId(2))
+        assertTrue("$waiting", waiting in (limit - chunk.length + 1)..limit)
+
+        // The window was closed again before tmux listed it.
+        reply(
+            "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
+            "@1\t1\t0\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\tlogs",
+        )
+        reply()
+        // Output was dropped, so the pane is paused until its terminal caught up and then captured again.
+        assertTrue(sent.toString(), pause(2) in sent)
+        assertEquals(0L, session.unhandledOutputBytes(TmuxPaneId(2)))
+        settle()
+        assertTrue(sent.toString(), resume(2) in sent)
+        assertTrue(sent.toString(), TmuxCommands.capturePane(TmuxPaneId(2), TmuxControlSession.HISTORY_LINES) in sent)
+    }
+
+    @Test
     fun keysTheAppDispatchesAreTypedOnlyFromTheKeyBar() = runTest(io) {
         attachTwoWindows()
         session.prefix.use(TmuxPrefixKey.parse("C-j"))
@@ -1103,6 +1387,8 @@ class TmuxControlSessionTest {
 
         assertEquals(listOf(TmuxWindowId(5)), session.windows.value.map { it.id })
         assertEquals(TmuxSessionRef(TmuxSessionId(1), "work"), session.currentSession.value)
+        // A notification of the new window names the session it is in.
+        assertEquals(TmuxSessionId(1), session.sessionOf(TmuxWindowId(5)))
         assertTrue(session.sessionsVersion.value > version)
         assertNull(session.shownWindow.value)
         // No mark, emulator or bridge of the session left stays behind.
@@ -1118,6 +1404,39 @@ class TmuxControlSessionTest {
         keyboardOf(bridge.terminalEmulator)("ls".encodeToByteArray())
         runCurrent()
         assertEquals(listOf("send-keys -H -t %7 6c 73"), sent)
+    }
+
+    @Test
+    fun switchToWindowMovesOnlyToASessionThatStillHasTheWindow() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+        val work = TmuxSessionId(1)
+        val windowOfWork = "@5\t0\t1\tb25d,80x24,0,0,7\tb25d,80x24,0,0,7\tbuild"
+
+        // The session is gone: tmux answers the listing with an error, and the client stays.
+        var moved = async { session.switchToWindow(work, TmuxWindowId(5)) }
+        runCurrent()
+        assertEquals(listOf(TmuxCommands.listWindows(work)), sent)
+        val gone = replyNumber++
+        feed("%begin 1 $gone 1", "can't find session: \$1", "%error 1 $gone 1")
+        assertFalse(moved.await())
+
+        // The session is there, the window is not.
+        sent.clear()
+        moved = async { session.switchToWindow(work, TmuxWindowId(6)) }
+        runCurrent()
+        reply(windowOfWork)
+        assertFalse(moved.await())
+        assertEquals(listOf(TmuxCommands.listWindows(work)), sent)
+
+        // Both are there: the client moves.
+        sent.clear()
+        moved = async { session.switchToWindow(work, TmuxWindowId(5)) }
+        runCurrent()
+        reply(windowOfWork)
+        assertEquals(listOf(TmuxCommands.listWindows(work), TmuxCommands.switchSession(work)), sent)
+        reply()
+        assertTrue(moved.await())
     }
 
     @Test
@@ -1456,6 +1775,15 @@ class TmuxControlSessionTest {
         return emulatorCallbacks.getValue(emulator).first { it is Function1<*, *> } as (ByteArray) -> Unit
     }
 
+    /**
+     * The emulator's OSC 52 callback: of the one-argument functions its constructor receives,
+     * the keyboard comes first, then the resize callback, then this one.
+     */
+    private fun clipboardOf(emulator: Any): (String) -> Unit {
+        @Suppress("UNCHECKED_CAST")
+        return emulatorCallbacks.getValue(emulator).filter { it is Function1<*, *> }[2] as (String) -> Unit
+    }
+
     private fun pause(pane: Int) = TmuxCommands.paneOutput(TmuxPaneId(pane), TmuxCommands.PaneOutput.PAUSE)
 
     private fun resume(pane: Int) = TmuxCommands.paneOutput(TmuxPaneId(pane), TmuxCommands.PaneOutput.CONTINUE)
@@ -1588,6 +1916,9 @@ class TmuxControlSessionTest {
     private companion object {
         /** What every capture starts with: main screen, soft reset, cleared screen and scrollback. */
         const val RESET_SCREEN = "\u001b[?1049l\u001b[!p\u001b[H\u001b[2J\u001b[3J"
+
+        /** What ends each captured row: the next row starts with the default background, in the pen of the row before. */
+        const val ROW = "\r\n\u001b7\u001b[m\u001b[2K\u001b8"
 
         /** C-j as libvterm writes it for a keyboard, apart from Enter's line feed. */
         val CTRL_J = "\u001b[106;5u".encodeToByteArray()

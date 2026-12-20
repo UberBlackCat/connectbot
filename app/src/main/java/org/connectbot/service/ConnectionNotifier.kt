@@ -40,6 +40,7 @@ import org.connectbot.R
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.shellintegration.ShellCommand
+import org.connectbot.tmux.TmuxSessionId
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.MainActivity
 import timber.log.Timber
@@ -64,7 +65,14 @@ internal data class PostedNotification(val id: Int, val tag: String?, val group:
 /** Serializes notification state and Android IPC on the injected I/O dispatcher. */
 @Singleton
 class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) {
-    private data class Notice(val session: NotificationSession, val reason: DisconnectReason?, val time: Long)
+    /** A bell ([reason] null) or a lost connection; a bell in a tmux window names [tmuxWindow] of [tmuxSession]. */
+    private data class Notice(
+        val session: NotificationSession,
+        val reason: DisconnectReason?,
+        val time: Long,
+        val tmuxWindow: TmuxWindowId? = null,
+        val tmuxSession: TmuxSessionId? = null,
+    )
 
     private val work = Channel<() -> Unit>(Channel.UNLIMITED)
     private var sessions = emptyList<NotificationSession>()
@@ -154,6 +162,7 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
         session: NotificationSession,
         reconnect: Boolean = false,
         tmuxWindow: TmuxWindowId? = null,
+        tmuxSession: TmuxSessionId? = null,
     ): PendingIntent = PendingIntent.getActivity(
         context,
         if (reconnect) 1 else 0,
@@ -168,6 +177,10 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
                 // Extras do not tell pending intents apart; the windows of one session need their own.
                 addCategory("org.connectbot.tmux.window.$tmuxWindow")
                 putExtra(EXTRA_TMUX_WINDOW, tmuxWindow.value)
+                if (tmuxSession != null) {
+                    addCategory("org.connectbot.tmux.session.$tmuxSession")
+                    putExtra(EXTRA_TMUX_SESSION, tmuxSession.value)
+                }
             }
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         },
@@ -281,7 +294,7 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
             .setShowWhen(true)
             .setAutoCancel(true)
             .setPublicVersion(publicVersion(context))
-            .setContentIntent(openIntent(context, session))
+            .setContentIntent(openIntent(context, session, tmuxWindow = notice.tmuxWindow, tmuxSession = notice.tmuxSession))
             .setDeleteIntent(actionIntent(context, ACTION_SEEN, session.id))
             .addExtras(
                 Bundle().apply {
@@ -329,9 +342,18 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
         refresh(context)
     }
 
-    fun showActivityNotification(context: Context, session: NotificationSession) = enqueue(context) {
+    /**
+     * Posts the bell notice of [session], or brings it up to date; tapping it opens the host's
+     * console and, for a bell in [tmuxWindow] of [tmuxSession], the window that rang last.
+     */
+    fun showActivityNotification(
+        context: Context,
+        session: NotificationSession,
+        tmuxWindow: TmuxWindowId? = null,
+        tmuxSession: TmuxSessionId? = null,
+    ) = enqueue(context) {
         if (session.id !in muted && sessions.any { it.id == session.id && it.connected } && notices[session.id]?.reason == null) {
-            val notice = Notice(session, null, System.currentTimeMillis())
+            val notice = Notice(session, null, System.currentTimeMillis(), tmuxWindow, tmuxSession)
             notices[session.id] = notice
             refresh(context)
         }
@@ -365,13 +387,14 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
     /**
      * Posts one notification for a [command] that finished in [session], grouped with
      * the other finished commands of the same host. Tapping it opens the host's console
-     * and, for a command in [tmuxWindow], that window's tab.
+     * and, for a command in [tmuxWindow] of [tmuxSession], that window's tab.
      */
     fun showCommandFinished(
         context: Context,
         session: NotificationSession,
         command: ShellCommand,
         tmuxWindow: TmuxWindowId? = null,
+        tmuxSession: TmuxSessionId? = null,
     ) = enqueue(context) {
         val text = commandText(context, command)
         val group = "$COMMAND_GROUP_PREFIX${session.host.id}"
@@ -384,7 +407,7 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
             .setShowWhen(true)
             .setAutoCancel(true)
             .setPublicVersion(publicVersion(context))
-            .setContentIntent(openIntent(context, session, tmuxWindow = tmuxWindow))
+            .setContentIntent(openIntent(context, session, tmuxWindow = tmuxWindow, tmuxSession = tmuxSession))
             .build()
         val tag = "${session.id}/${++commandNotifications}"
         manager(context).notify(tag, COMMAND_NOTIFICATION, notification)
@@ -485,6 +508,9 @@ class ConnectionNotifier @Inject constructor(dispatchers: CoroutineDispatchers) 
 
         /** The tmux window ID number whose tab a tapped notification opens. */
         const val EXTRA_TMUX_WINDOW = "notificationTmuxWindow"
+
+        /** The ID number of the tmux session that the window of [EXTRA_TMUX_WINDOW] belonged to. */
+        const val EXTRA_TMUX_SESSION = "notificationTmuxSession"
         const val ACTION_SEEN = "org.connectbot.notification.SEEN"
         const val ACTION_MUTE = "org.connectbot.notification.MUTE"
         const val ACTION_SEEN_ALL = "org.connectbot.notification.SEEN_ALL"

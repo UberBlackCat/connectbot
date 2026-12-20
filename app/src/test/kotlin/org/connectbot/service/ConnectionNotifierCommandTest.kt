@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.runTest
 import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.shellintegration.ShellCommand
+import org.connectbot.tmux.TmuxSessionId
 import org.connectbot.tmux.TmuxWindowId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -89,7 +90,7 @@ class ConnectionNotifierCommandTest {
 
     @Test
     fun tappingTheNotificationOfATmuxWindowOpensItsTab() = runTest(dispatcher) {
-        notifier.showCommandFinished(service, first, command("make", seconds = 20, exit = 0), TmuxWindowId(1))
+        notifier.showCommandFinished(service, first, command("make", seconds = 20, exit = 0), TmuxWindowId(1), TmuxSessionId(4))
         notifier.showCommandFinished(service, first, command("test", seconds = 20, exit = 0), TmuxWindowId(2))
         notifier.showCommandFinished(service, first, command("ls", seconds = 20, exit = 0))
         advanceUntilIdle()
@@ -99,6 +100,9 @@ class ConnectionNotifierCommandTest {
         assertEquals(1, targets.getValue("✓ make finished after 0:20").getIntExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
         assertEquals(2, targets.getValue("✓ test finished after 0:20").getIntExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW, -1))
         assertFalse(targets.getValue("✓ ls finished after 0:20").hasExtra(ConnectionNotifier.EXTRA_TMUX_WINDOW))
+        // The window's tmux session goes with it, when known.
+        assertEquals(4, targets.getValue("✓ make finished after 0:20").getIntExtra(ConnectionNotifier.EXTRA_TMUX_SESSION, -1))
+        assertFalse(targets.getValue("✓ test finished after 0:20").hasExtra(ConnectionNotifier.EXTRA_TMUX_SESSION))
         targets.values.forEach {
             assertEquals(first.host.getUri(), it.data)
             assertEquals(first.id, it.getStringExtra(ConnectionNotifier.EXTRA_SESSION_ID))

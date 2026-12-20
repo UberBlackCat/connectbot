@@ -67,6 +67,7 @@ import org.connectbot.fido2.Fido2Manager
 import org.connectbot.shellintegration.CommandNotificationPolicy
 import org.connectbot.shellintegration.ShellCommand
 import org.connectbot.sshlib.SshSigning
+import org.connectbot.tmux.TmuxSessionId
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.tmux.TmuxWindowTransport
 import org.connectbot.transport.TransportFactory
@@ -223,13 +224,19 @@ class TerminalManager :
 
     /** Route each bell once, using the originating bridge and the visible console. */
     fun onBell(bridge: TerminalBridge) {
-        val sessionId = bridge.notificationSessionId
+        // A tmux window has no session of its own; its host bridge stands for the connection.
+        val owner = bridge.tmuxHostBridge ?: bridge
+        val sessionId = owner.notificationSessionId
+        // Tapping the notification of a tmux window opens its tab, in its tmux session.
+        val window = (bridge.transport as? TmuxWindowTransport)?.takeIf { bridge.tmuxHostBridge != null }
+        val tmuxWindow = window?.window
+        val tmuxSession = window?.tmuxSession
         scope.launch(dispatchers.main) {
-            if (bridge.notificationSessionId != sessionId) return@launch
-            if (isUiVisible && visibleBridge === bridge) {
+            if (owner.notificationSessionId != sessionId) return@launch
+            if (isUiVisible && visibleBridge === owner) {
                 playBeep()
             } else {
-                sendActivityNotification(bridge)
+                sendActivityNotification(owner, tmuxWindow, tmuxSession)
             }
         }
     }
@@ -242,12 +249,14 @@ class TerminalManager :
         // A tmux window has no session of its own; its host bridge stands for the connection.
         val owner = bridge.tmuxHostBridge ?: bridge
         val sessionId = owner.notificationSessionId
-        // Tapping the notification of a tmux window opens its tab.
-        val window = (bridge.transport as? TmuxWindowTransport)?.window?.takeIf { bridge.tmuxHostBridge != null }
+        // Tapping the notification of a tmux window opens its tab, in its tmux session.
+        val window = (bridge.transport as? TmuxWindowTransport)?.takeIf { bridge.tmuxHostBridge != null }
+        val tmuxWindow = window?.window
+        val tmuxSession = window?.tmuxSession
         scope.launch(dispatchers.main) {
             if (owner.notificationSessionId != sessionId) return@launch
             if (!CommandNotificationPolicy.shouldNotify(command, prefs, inView = isUiVisible && consoleShows(bridge))) return@launch
-            connectionNotifier.showCommandFinished(this@TerminalManager, owner.notificationSession(), command, window)
+            connectionNotifier.showCommandFinished(this@TerminalManager, owner.notificationSession(), command, tmuxWindow, tmuxSession)
         }
     }
 
@@ -964,10 +973,11 @@ class TerminalManager :
      * directly to the console displaying the host.
      *
      * @param bridge the session that emitted the bell
+     * @param tmuxWindow the tmux window of [bridge]'s connection that rang, in [tmuxSession]
      */
-    fun sendActivityNotification(bridge: TerminalBridge) {
+    fun sendActivityNotification(bridge: TerminalBridge, tmuxWindow: TmuxWindowId? = null, tmuxSession: TmuxSessionId? = null) {
         if (isNotificationEnabled(PreferenceConstants.BELL_NOTIFICATION)) {
-            connectionNotifier.showActivityNotification(this, bridge.notificationSession())
+            connectionNotifier.showActivityNotification(this, bridge.notificationSession(), tmuxWindow, tmuxSession)
         }
     }
 
@@ -995,17 +1005,20 @@ class TerminalManager :
         }
     }
 
-    /** A tmux window of [hostBridge]'s connection that a tapped notification asks the console to show. */
-    class TmuxWindowRequest(val hostBridge: TerminalBridge, val window: TmuxWindowId)
+    /**
+     * A tmux window of [hostBridge]'s connection that a tapped notification asks the console
+     * to show, in the tmux [session] it belonged to; null when that is not known.
+     */
+    class TmuxWindowRequest(val hostBridge: TerminalBridge, val window: TmuxWindowId, val session: TmuxSessionId? = null)
 
     private val _tmuxWindowRequest = MutableStateFlow<TmuxWindowRequest?>(null)
 
     /** The latest [TmuxWindowRequest] that no console has taken yet. */
     val tmuxWindowRequest: StateFlow<TmuxWindowRequest?> = _tmuxWindowRequest.asStateFlow()
 
-    /** Asks the console that shows [hostBridge] next to show its tmux [window]; replaces an older request. */
-    fun requestTmuxWindow(hostBridge: TerminalBridge, window: TmuxWindowId) {
-        _tmuxWindowRequest.value = TmuxWindowRequest(hostBridge, window)
+    /** Asks the console that shows [hostBridge] next to show its tmux [window] of [session]; replaces an older request. */
+    fun requestTmuxWindow(hostBridge: TerminalBridge, window: TmuxWindowId, session: TmuxSessionId? = null) {
+        _tmuxWindowRequest.value = TmuxWindowRequest(hostBridge, window, session)
     }
 
     /** Takes [request] for one console; false if another console took it or a newer request replaced it. */

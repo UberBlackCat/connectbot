@@ -28,6 +28,7 @@ import org.connectbot.data.entity.Host
 import org.connectbot.di.CoroutineDispatchers
 import org.connectbot.shellintegration.ShellCommand
 import org.connectbot.tmux.TmuxControlSession
+import org.connectbot.tmux.TmuxSessionId
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.tmux.TmuxWindowTransport
 import org.connectbot.util.PreferenceConstants
@@ -40,6 +41,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.ArgumentMatchers.any
+import org.mockito.Mockito.doNothing
 import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.never
@@ -82,6 +84,7 @@ class TerminalManagerCommandNotificationTest {
         `when`(windowOne.notificationSessionId).thenReturn("window-session")
         `when`(windowOne.tmuxHostBridge).thenReturn(tmuxHostBridge)
         `when`(windowOne.transport).thenReturn(TmuxWindowTransport(TmuxWindowId(1), session))
+        `when`(session.sessionOf(TmuxWindowId(1))).thenReturn(TmuxSessionId(3))
     }
 
     private fun session(host: Host) = NotificationSession("session-${host.id}", host, connected = true)
@@ -158,8 +161,9 @@ class TerminalManagerCommandNotificationTest {
         shownWindow.value = TmuxWindowId(2)
         manager.onCommandFinished(windowOne, long)
         advanceUntilIdle()
-        // The notification belongs to the host's connection, so tapping it opens that console and the window's tab.
-        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1))
+        // The notification belongs to the host's connection, so tapping it opens that console and the
+        // window's tab, in the tmux session the window was in.
+        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1), TmuxSessionId(3))
     }
 
     @Test
@@ -168,7 +172,7 @@ class TerminalManagerCommandNotificationTest {
         shownWindow.value = TmuxWindowId(1)
         manager.onCommandFinished(windowOne, long)
         advanceUntilIdle()
-        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1))
+        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1), TmuxSessionId(3))
     }
 
     @Test
@@ -178,7 +182,25 @@ class TerminalManagerCommandNotificationTest {
         doReturn(false).`when`(manager).isUiVisible
         manager.onCommandFinished(windowOne, long)
         advanceUntilIdle()
-        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1))
+        verify(manager.connectionNotifier).showCommandFinished(manager, session(tmuxHost), long, TmuxWindowId(1), TmuxSessionId(3))
+    }
+
+    @Test
+    fun bellInATmuxWindowNotifiesForItsHostWithTheWindowAndItsSession() = runTest(dispatcher) {
+        doNothing().`when`(manager).playBeep()
+        doNothing().`when`(manager).sendActivityNotification(tmuxHostBridge, TmuxWindowId(1), TmuxSessionId(3))
+        manager.setVisibleConsole(Any(), tmuxHostBridge)
+
+        // The host's console is in view: a beep, as for the host's own terminal.
+        manager.onBell(windowOne)
+        advanceUntilIdle()
+        verify(manager).playBeep()
+
+        doReturn(false).`when`(manager).isUiVisible
+        manager.onBell(windowOne)
+        advanceUntilIdle()
+        verify(manager).sendActivityNotification(tmuxHostBridge, TmuxWindowId(1), TmuxSessionId(3))
+        verify(manager, never()).sendActivityNotification(windowOne)
     }
 
     @Test
@@ -213,6 +235,7 @@ class TerminalManagerCommandNotificationTest {
             any(Context::class.java) ?: manager,
             any(NotificationSession::class.java) ?: session(hostA),
             any(ShellCommand::class.java) ?: long,
+            org.mockito.ArgumentMatchers.any(),
             org.mockito.ArgumentMatchers.any(),
         )
     }

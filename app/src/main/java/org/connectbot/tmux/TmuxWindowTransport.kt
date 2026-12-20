@@ -103,6 +103,9 @@ class TmuxWindowTransport internal constructor(
 
     override fun isSessionOpen(): Boolean = open
 
+    /** The tmux session the window belongs to, see [TmuxControlSession.sessionOf]. */
+    val tmuxSession: TmuxSessionId? get() = session.sessionOf(window)
+
     /** The window's terminal rang the bell. */
     fun onBell() {
         session.onWindowBell(window)

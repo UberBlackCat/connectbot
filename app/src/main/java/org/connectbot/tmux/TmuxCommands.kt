@@ -144,7 +144,12 @@ object TmuxCommands {
 
     fun paneOutput(pane: TmuxPaneId, state: PaneOutput) = "refresh-client -A ${quote("$pane:${state.action}")}"
 
-    fun listWindows() = "list-windows -F ${quote(WINDOW_FORMAT)}"
+    /** Lists the windows of the session this client shows, or of [session]; tmux answers with an error when it is gone. */
+    fun listWindows(session: TmuxSessionId? = null) = buildString {
+        append("list-windows ")
+        if (session != null) append("-t ").append(quote(session.toString())).append(' ')
+        append("-F ").append(quote(WINDOW_FORMAT))
+    }
 
     /** Output fields of [listSessions], separated by tabs; the name comes last. */
     const val SESSION_FORMAT = "#{session_id}\t#{session_attached}\t#{session_windows}\t#{session_activity}\t#{session_name}"

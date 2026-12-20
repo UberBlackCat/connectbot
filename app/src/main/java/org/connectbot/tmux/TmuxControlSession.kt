@@ -84,7 +84,8 @@ enum class TmuxWindowActivity {
  *
  * Output is flow controlled: a pane is paused when tmux finds this client far behind on
  * it, or when its window's terminal falls more than
- * [TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES] behind; once the terminal caught up, the
+ * [TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES] behind, or as much of its output waits for
+ * this session to handle it; once the terminal caught up, the
  * pane is continued and captured again. With [TmuxBackgroundWindows.SHOWN_ONLY], the
  * panes of windows that are not shown stay paused, so tmux drops their output, and a
  * window is captured again when it is shown.
@@ -163,6 +164,9 @@ class TmuxControlSession internal constructor(
 
         /** Captures the next window of [pendingCaptures]; at most one is queued at a time. */
         data object CaptureNext : Event
+
+        /** Output of [pane] was dropped before it was handled, see [admitOutput]. */
+        class Overflow(val pane: TmuxPaneId) : Event
     }
 
     private class Size(val columns: Int, val rows: Int)
@@ -176,6 +180,9 @@ class TmuxControlSession internal constructor(
         val bridge: TerminalBridge,
     ) {
         var filter = TmuxPassthroughFilter()
+
+        /** The session tmux listed the window in; null until tmux named the session. */
+        @Volatile var session: TmuxSessionId? = null
 
         /** All panes of the window, as tmux last listed them. */
         var panes: Set<TmuxPaneId> = setOf(activePane)
@@ -199,6 +206,17 @@ class TmuxControlSession internal constructor(
     }
 
     private val events = Channel<Event>(Channel.UNLIMITED)
+
+    /**
+     * Bytes of pane output in [events] not handled yet, by pane. The event coroutine stops
+     * taking events while it waits for a reply, but the connection is read on, so the
+     * output tmux sends meanwhile waits here, before it reaches the bound of the window's
+     * own queue. See [admitOutput].
+     */
+    private val unhandledOutput = ConcurrentHashMap<TmuxPaneId, Long>()
+
+    /** Panes whose output [admitOutput] dropped, until their [Event.Overflow] is handled. */
+    private val overflowing: MutableSet<TmuxPaneId> = ConcurrentHashMap.newKeySet()
 
     // Written by the event coroutine only; read by input from other threads.
     private val entries = ConcurrentHashMap<TmuxWindowId, Entry>()
@@ -246,7 +264,13 @@ class TmuxControlSession internal constructor(
         scope.launch {
             var sequence = 0L
             for (notification in client.notifications) {
-                events.trySend(Event.Notification(notification, ++sequence))
+                // Numbered whether or not it is dropped: replies count every notification before them.
+                val number = ++sequence
+                if (notification is TmuxNotification.Output && !admitOutput(notification)) {
+                    if (overflowing.add(notification.pane)) events.trySend(Event.Overflow(notification.pane))
+                    continue
+                }
+                events.trySend(Event.Notification(notification, number))
             }
             events.close()
         }
@@ -310,6 +334,24 @@ class TmuxControlSession internal constructor(
      */
     suspend fun switchSession(session: TmuxSessionId) {
         client.commandOrThrow(TmuxCommands.switchSession(session))
+    }
+
+    /**
+     * The session [window] belongs to, as tmux listed it; null for a window this client does
+     * not show, or before tmux named the session.
+     */
+    fun sessionOf(window: TmuxWindowId): TmuxSessionId? = entries[window]?.session
+
+    /**
+     * Moves this client to [session] if [window] is still one of its windows, so that the
+     * window can be shown once its tab appears. Returns false, and stays, when the session or
+     * the window is gone. Call off the main thread.
+     */
+    suspend fun switchToWindow(session: TmuxSessionId, window: TmuxWindowId): Boolean {
+        val listed = client.command(TmuxCommands.listWindows(session))
+        if (!listed.success || parseWindows(listed).none { it.id == window }) return false
+        switchSession(session)
+        return true
     }
 
     /** Creates a session named [name] that no client is attached to and returns its ID. Call off the main thread. */
@@ -417,9 +459,44 @@ class TmuxControlSession internal constructor(
         finish()
     }
 
+    /**
+     * Counts [output] as waiting in [events] for its pane, unless that would take the pane's
+     * unhandled output past [TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES]: then the output is
+     * dropped, and the pane is treated as the window's queue treats a terminal that fell too
+     * far behind, paused and captured again once its terminal caught up.
+     */
+    private fun admitOutput(output: TmuxNotification.Output): Boolean {
+        var admitted = false
+        unhandledOutput.compute(output.pane) { _, queued ->
+            val bytes = queued ?: 0L
+            if (bytes + output.data.size > TmuxWindowTransport.MAX_QUEUED_OUTPUT_BYTES) {
+                queued
+            } else {
+                admitted = true
+                bytes + output.data.size
+            }
+        }
+        return admitted
+    }
+
+    /** Bytes of output of [pane] that wait for the event coroutine. */
+    internal fun unhandledOutputBytes(pane: TmuxPaneId): Long = unhandledOutput[pane] ?: 0L
+
     private suspend fun handle(event: Event) {
         when (event) {
-            is Event.Notification -> handle(event.notification, event.sequence)
+            is Event.Notification -> {
+                val notification = event.notification
+                if (notification is TmuxNotification.Output) {
+                    unhandledOutput.computeIfPresent(notification.pane) { _, bytes -> (bytes - notification.data.size).takeIf { it > 0 } }
+                }
+                handle(notification, event.sequence)
+            }
+
+            is Event.Overflow -> {
+                overflowing.remove(event.pane)
+                val entry = entries.values.firstOrNull { it.activePane == event.pane }
+                if (entry != null && entry.backlogPane != event.pane) pauseForBacklog(entry)
+            }
 
             is Event.Show -> show(event.window)
 
@@ -512,6 +589,8 @@ class TmuxControlSession internal constructor(
             is TmuxNotification.SessionChanged -> {
                 // The windows go first, so that the session never names windows it does not have.
                 if (structural) synchronize()
+                // Listed after tmux moved this client, or at once when that was the listing.
+                entries.values.forEach { it.session = notification.session }
                 _currentSession.value = TmuxSessionRef(notification.session, notification.name)
                 sessionsChanged()
             }
@@ -657,6 +736,7 @@ class TmuxControlSession internal constructor(
         val panes = parsePanes(panesReply.result).filter { it.window == window }
         val pane = panes.firstOrNull { it.active }?.pane ?: return
         val entry = createEntry(info, pane, panes.map { it.pane })
+        entry.session = _currentSession.value?.id
         publish()
         fireAndForget(paneOutputCommands())
         capture(listOf(entry))
@@ -850,6 +930,17 @@ class TmuxControlSession internal constructor(
         private const val ESC = "\u001b"
 
         /**
+         * Ends a captured row. `capture-pane -e` resets no attributes at the end of a row, so
+         * the next row goes on in the same colours, as tmux drew it. A terminal fills the row a
+         * line feed scrolls in with the current background, though, so after a row that ends on
+         * a coloured background the unused cells of the next one would take that colour: the
+         * new row is erased with the default attributes, and the saved pen comes back for its text.
+         * `ESC 7` uses the one slot that `ESC 8` and leaving the alternate screen restore from,
+         * so [screen] sets that slot again after the rows.
+         */
+        private const val LINE_BREAK = "\r\n${ESC}7$ESC[m$ESC[2K${ESC}8"
+
+        /**
          * Rows of history above the visible screen copied into a window's scrollback.
          * The concept asks for 3000, but termlib 0.4.0 keeps at most 1000 scrollback
          * lines (`ScrollbackHistory(1000)` in `TerminalEmulatorImpl`, not configurable),
@@ -941,7 +1032,7 @@ class TmuxControlSession internal constructor(
             val out = ByteArrayOutputStream()
             fun text(value: String) = out.write(value.encodeToByteArray())
             fun rows(rows: List<ByteArray>) = rows.forEachIndexed { i, row ->
-                if (i > 0) text("\r\n")
+                if (i > 0) text(LINE_BREAK)
                 out.write(row)
             }
             // Leave an alternate screen of an earlier capture, then a soft reset drops its modes.
@@ -963,8 +1054,13 @@ class TmuxControlSession internal constructor(
                 // Entering the alternate screen saves the cursor, as the program did on tmux.
                 text("$ESC[0m$ESC[${modes.alternateSavedY + 1};${modes.alternateSavedX + 1}H$ESC[?1049h$ESC[H")
                 rows(screen)
+                // The rows reused the slot that leaving the alternate screen restores from.
+                text("$ESC[0m$ESC[${modes.alternateSavedY + 1};${modes.alternateSavedX + 1}H${ESC}7")
             } else {
                 rows(screen)
+                // tmux does not tell where the program saved the cursor; the slot the rows
+                // used is left as a reset terminal has it, at the top with the default pen.
+                text("$ESC[0m$ESC[H${ESC}7")
             }
             if (state != null) {
                 text("$ESC[0m")

@@ -592,14 +592,16 @@ class TerminalBridge {
             defaultBackground = Color(defaultBgColor),
             onKeyboardInput = { data ->
                 // Without a dispatch of the app's own, the user typed it into the terminal.
+                // A reply of the terminal to the remote program is never typed, even when it
+                // arrives while the app dispatches a key the user pressed.
                 val connection = semanticInputConnection
-                val typed = connection == null || semanticInputTyped
+                val typed = !TerminalReplies.isReply(data) && (connection == null || semanticInputTyped)
                 enqueueTransportOperation(TransportOperation.WriteData(data, keyboard = true, typed = typed), connection)
             },
             onBell = {
                 // The tmux session marks the tab of a window that rang while not shown.
                 (transport as? TmuxWindowTransport)?.onBell()
-                manager.onBell(tmuxHostBridge ?: this)
+                manager.onBell(this)
             },
             onResize = {
                 _terminalDimensions.value = it
