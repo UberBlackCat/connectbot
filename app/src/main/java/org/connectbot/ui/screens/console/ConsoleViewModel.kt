@@ -97,14 +97,18 @@ data class ConsoleShellState(
     val command: ShellCommand? = null,
     /** Commands with a non-zero exit status, newest first. */
     val failedCommands: List<ShellCommand> = emptyList(),
+    /** The terminal still holds the last command's output between its marks. */
+    val lastOutputInTerminal: Boolean = true,
 ) {
     /**
      * The last command ended with an end-of-command mark carrying its exit status, the
-     * mark termlib ends a command's output at. A command closed without an exit status,
-     * such as by a new prompt alone, is not offered: termlib would find an older one.
+     * mark termlib ends a command's output at, and the terminal still has its marks. A
+     * command closed without an exit status, such as by a new prompt alone, is not
+     * offered: termlib would find an older one. Nor is one whose screen was redrawn
+     * without the marks since, such as by a tmux capture: termlib would find wrong rows.
      */
-    val hasFinishedCommand: Boolean
-        get() = command != null && !command.isRunning && command.exitCode != null
+    val hasLastOutput: Boolean
+        get() = command != null && !command.isRunning && command.exitCode != null && lastOutputInTerminal
 }
 
 /** The windows of the tmux session attached on the connection of [hostBridge]. */
@@ -876,7 +880,9 @@ class ConsoleViewModel @Inject constructor(
                         flowOf(null)
                     } else {
                         val shell = bridge.shellIntegration
-                        combine(shell.command, shell.failedCommands) { command, failed -> ConsoleShellState(bridge, command, failed) }
+                        combine(shell.command, shell.failedCommands, shell.lastOutputInTerminal) { command, failed, inTerminal ->
+                            ConsoleShellState(bridge, command, failed, inTerminal)
+                        }
                     }
                 }
                 .collect { shell -> _uiState.update { it.copy(shell = shell) } }
@@ -885,12 +891,13 @@ class ConsoleViewModel @Inject constructor(
 
     /**
      * The output of the shown terminal's last command, ready to copy, or null when its
-     * shell reported no finished command or the command printed nothing.
+     * shell reported no finished command, its screen was redrawn without the shell's
+     * marks since, or the command printed nothing.
      */
     fun lastCommandOutput(): String? {
         val state = _uiState.value
         val bridge = state.terminalBridge ?: return null
-        if (state.currentShell?.hasFinishedCommand != true) return null
+        if (state.currentShell?.hasLastOutput != true) return null
         return copyableCommandOutput(bridge.terminalEmulator.getLastCommandOutput())
     }
 

@@ -42,7 +42,9 @@ import org.connectbot.transport.AbsTransport
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -120,20 +122,7 @@ class ShellIntegrationBridgeTest {
 
     @Test
     fun recordedControlModeOutputUpdatesOnlyTheWindowBridge() = runTest(io) {
-        val client = TmuxControlClient { }
-        val session = TmuxControlSession("main", client, engineScope, hostBridge::createTmuxWindowBridge) { }
-        client.feedLines("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
-        session.start()
-        runCurrent()
-        // Flow control, which the engine sets first.
-        client.reply()
-        client.reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
-        client.reply(PANE)
-        // Per window: saved main screen (none), history and screen, pane state.
-        client.noAlternateScreen()
-        client.reply("screen")
-        client.reply(PANE)
-        val window = session.windows.value.single { it.id == TmuxWindowId(0) }.bridge
+        val window = attachedWindow()
 
         // Recorded with the snippet inside tmux: every mark is wrapped for passthrough.
         resource("/shellintegration/zsh_control_mode_output.txt").lines().forEach {
@@ -149,6 +138,76 @@ class ShellIntegrationBridgeTest {
         verify(manager, never()).onCommandFinished(hostBridge, ShellCommand("false", now, now, 1, 0L))
         assertNull(hostBridge.shellIntegration.command.value)
         assertNull(hostBridge.shellIntegration.cwd.value)
+    }
+
+    @Test
+    fun captureAtThePromptMarksThePromptAgainForTheNextCommand() = runTest(io) {
+        val window = attachedWindow()
+        val capture = emulatorInput(window).decodeToString()
+        resource("/shellintegration/zsh_control_mode_output.txt").lines().forEach {
+            client.feed(it)
+            runCurrent()
+        }
+        assertTrue(window.shellIntegration.lastOutputInTerminal.value)
+
+        captureAgain()
+
+        val input = emulatorInput(window).decodeToString()
+        assertTrue("The capture, then the prompt marks at its cursor", input.endsWith(capture + PROMPT_MARKS))
+        assertEquals("Once", 1, input.split(PROMPT_MARKS).size - 1)
+        assertFalse("The rows of the last output have no marks now", window.shellIntegration.lastOutputInTerminal.value)
+        assertEquals("No command started or ended by them", ShellCommand("false", now, now, 1, 0L), window.shellIntegration.command.value)
+    }
+
+    @Test
+    fun captureWhileACommandRunsMarksNoPrompt() = runTest(io) {
+        val window = attachedWindow()
+        val capture = emulatorInput(window).decodeToString()
+        resource("/shellintegration/zsh_control_mode_output.txt").lines().forEach {
+            client.feed(it)
+            runCurrent()
+        }
+        client.feedLines("%output %0 \\033Ptmux;\\033\\033]133;C\\007\\033\\134")
+        assertTrue(window.shellIntegration.command.value!!.isRunning)
+
+        captureAgain()
+
+        val input = emulatorInput(window).decodeToString()
+        assertTrue("The capture is the last input", input.endsWith(capture))
+        assertFalse(input.contains(PROMPT_MARKS))
+
+        // The command ends after the redraw, which took the mark where its output starts.
+        client.feedLines("%output %0 \\033Ptmux;\\033\\033]133;D;0\\007\\033\\134")
+        assertFalse(window.shellIntegration.command.value!!.isRunning)
+        assertFalse("Its output is not offered", window.shellIntegration.lastOutputInTerminal.value)
+    }
+
+    private val client = TmuxControlClient { }
+
+    /** Attaches a session with one window, as tmux answers on attach, and returns its bridge. */
+    private fun attachedWindow(): TerminalBridge {
+        val session = TmuxControlSession("main", client, engineScope, hostBridge::createTmuxWindowBridge) { }
+        client.feedLines("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        session.start()
+        scheduler.runCurrent()
+        // Flow control, which the engine sets first.
+        client.reply()
+        client.reply("@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh")
+        client.reply(PANE)
+        // Per window: saved main screen (none), history and screen, pane state.
+        client.noAlternateScreen()
+        client.reply("screen")
+        client.reply(PANE)
+        return session.windows.value.single { it.id == TmuxWindowId(0) }.bridge
+    }
+
+    /** tmux paused the pane on its own: the client continues it and captures its screen again. */
+    private fun captureAgain() {
+        client.feedLines("%pause %0")
+        client.reply()
+        client.noAlternateScreen()
+        client.reply("screen")
+        client.reply(PANE)
     }
 
     private fun finishedCommands() = mockingDetails(manager).invocations.filter { it.method.name == "onCommandFinished" }
@@ -204,6 +263,7 @@ class ShellIntegrationBridgeTest {
     }
 
     private companion object {
+        const val PROMPT_MARKS = "\u001b]133;A\u0007\u001b]133;B\u0007"
         val PANE = (listOf("%0", "@0", "1", "80", "24", "0", "0", "1") + List(12) { "0" }).joinToString("\t")
     }
 }

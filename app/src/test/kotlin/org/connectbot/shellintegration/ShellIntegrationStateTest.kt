@@ -18,6 +18,7 @@
 package org.connectbot.shellintegration
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -57,6 +58,30 @@ class ShellIntegrationStateTest {
         assertEquals(252_000L, state.command.value!!.durationMillis)
         assertEquals(listOf(expected), finished)
         assertTrue(state.failedCommands.value.isEmpty())
+    }
+
+    @Test
+    fun redrawnScreenLosesTheLastOutputAndTellsWhetherTheShellWaitsAtItsPrompt() {
+        assertFalse("Nothing finished yet", state.lastOutputInTerminal.value)
+        run(command = "ls", exit = 0, seconds = 1)
+        assertTrue(state.lastOutputInTerminal.value)
+        assertFalse("A new prompt, not yet drawn to its end", state.onScreenRedrawn())
+        assertFalse(state.lastOutputInTerminal.value)
+
+        feed("\u001b]133;B\u0007")
+        assertTrue("At the prompt", state.onScreenRedrawn())
+
+        feed("\u001b]133;C\u0007")
+        assertFalse("A command runs", state.onScreenRedrawn())
+        feed("\u001b]133;D;0\u0007")
+        assertFalse("Its start mark went with the redraw", state.lastOutputInTerminal.value)
+
+        feed("\u001b]133;A\u0007\u001b]133;B\u0007\u001b]133;C\u0007\u001b]133;D;0\u0007")
+        assertTrue("The next command's output is in the terminal again", state.lastOutputInTerminal.value)
+
+        feed("\u001b]133;A\u0007\u001b]133;B\u0007")
+        state.onNewConnection()
+        assertFalse("The new connection's shell drew no prompt yet", state.onScreenRedrawn())
     }
 
     @Test

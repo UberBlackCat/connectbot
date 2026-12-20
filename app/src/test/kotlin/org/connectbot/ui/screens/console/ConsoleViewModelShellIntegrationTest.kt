@@ -130,6 +130,24 @@ class ConsoleViewModelShellIntegrationTest {
     }
 
     @Test
+    fun lastOutputIsNotOfferedOnceTheScreenWasRedrawnWithoutItsMarks() = runTest {
+        val host = bridge(UUID(0, 1), output = "rows termlib finds from marks left over")
+        val viewModel = viewModel(host)
+        host.shellIntegration.feed(START_LS + FINISHED_OK)
+        advanceUntilIdle()
+        assertEquals("rows termlib finds from marks left over", viewModel.lastCommandOutput())
+
+        // A tmux capture redrew the screen: the marks no longer frame the command's output.
+        host.shellIntegration.onScreenRedrawn()
+        advanceUntilIdle()
+        assertNull(viewModel.lastCommandOutput())
+
+        host.shellIntegration.feed(START_LS + FINISHED_OK)
+        advanceUntilIdle()
+        assertEquals("The next command's output is framed again", "rows termlib finds from marks left over", viewModel.lastCommandOutput())
+    }
+
+    @Test
     fun lastOutputThatPrintedNothingIsNotOffered() = runTest {
         val host = bridge(UUID(0, 1), output = null)
         val viewModel = viewModel(host)

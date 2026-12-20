@@ -39,7 +39,10 @@ class TmuxWindowTransport internal constructor(
     private val session: TmuxControlSession,
 ) : AbsTransport() {
     /** Output not yet taken by the bridge's relay. */
-    private val inbox = Channel<ByteArray>(Channel.UNLIMITED)
+    private val inbox = Channel<Piece>(Channel.UNLIMITED)
+
+    /** Output for the terminal; [capture] when it replaces the screen with a capture. */
+    private class Piece(val bytes: ByteArray, val capture: Boolean)
 
     /** The relay takes one piece at a time, so a piece is handed over only when it finished the last one. */
     private val output = Channel<ByteArray>(Channel.RENDEZVOUS)
@@ -121,14 +124,14 @@ class TmuxWindowTransport internal constructor(
             if (queuedBytes + bytes.size > MAX_QUEUED_OUTPUT_BYTES) return false
             queuedBytes += bytes.size
         }
-        inbox.trySend(bytes)
+        inbox.trySend(Piece(bytes, capture = false))
         return true
     }
 
     /** Queues a screen capture, which is never dropped, whatever the queue holds. */
     internal fun deliver(bytes: ByteArray) {
         synchronized(lock) { queuedBytes += bytes.size }
-        inbox.trySend(bytes)
+        inbox.trySend(Piece(bytes, capture = true))
     }
 
     /**
@@ -139,7 +142,7 @@ class TmuxWindowTransport internal constructor(
         val drained = synchronized(lock) {
             while (true) {
                 val piece = inbox.tryReceive().getOrNull() ?: break
-                queuedBytes -= piece.size
+                queuedBytes -= piece.bytes.size
             }
             drainWanted = queuedBytes > 0
             !drainWanted
@@ -155,9 +158,10 @@ class TmuxWindowTransport internal constructor(
         pump = scope.launch {
             try {
                 for (piece in inbox) {
-                    output.send(piece)
+                    output.send(piece.bytes)
+                    if (piece.capture) remarkPrompt()
                     val drained = synchronized(lock) {
-                        queuedBytes -= piece.size
+                        queuedBytes -= piece.bytes.size
                         (drainWanted && queuedBytes == 0L).also { if (it) drainWanted = false }
                     }
                     if (drained) session.onWindowDrained(window)
@@ -166,6 +170,16 @@ class TmuxWindowTransport internal constructor(
                 output.close()
             }
         }
+    }
+
+    /**
+     * A capture carries the text of the screen, not the shell integration marks in it.
+     * The relay takes a piece only once it finished the one before, so the shell state is
+     * that of the captured screen now. When the shell waits at its prompt, the prompt is
+     * marked again at the cursor, where the next command's output will start.
+     */
+    private suspend fun remarkPrompt() {
+        if (bridge?.shellIntegration?.onScreenRedrawn() == true) output.send(PROMPT_MARKS)
     }
 
     internal fun end() {
@@ -202,5 +216,11 @@ class TmuxWindowTransport internal constructor(
          * ahead instead of replaying everything.
          */
         const val MAX_QUEUED_OUTPUT_BYTES = 1L shl 20
+
+        /**
+         * Prompt start and end (`OSC 133 ; A` and `; B`) at the cursor: the terminal starts
+         * a new prompt there, and the output of the next command begins below it.
+         */
+        private val PROMPT_MARKS = "\u001b]133;A\u0007\u001b]133;B\u0007".encodeToByteArray()
     }
 }

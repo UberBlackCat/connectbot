@@ -105,6 +105,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -157,7 +158,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.connectbot.R
 import org.connectbot.data.entity.Host
 import org.connectbot.data.keyboard.VolumeButton
@@ -221,6 +224,9 @@ private fun rememberHasHardwareKeyboard(): Boolean {
 
 @VisibleForTesting
 const val AUTO_HIDE_DELAY_MS = 3000L
+
+/** How long the overflow menu waits at most for the software keyboard to hide. */
+private const val MENU_IME_HIDE_TIMEOUT_MS = 1000L
 
 internal object ConsoleTestTags {
     const val AUTH_BANNER_MESSAGE = "auth_banner_message"
@@ -845,6 +851,10 @@ fun ConsoleScreen(
     var showMenu by remember { mutableStateOf(false) }
     var resizeSuspended by remember { mutableStateOf(false) }
     var menuImeWasVisible by remember { mutableStateOf(false) }
+
+    // The overflow menu waits for the software keyboard to hide: placed while the keyboard
+    // still takes room, it would move under the finger once the keyboard is gone.
+    var menuOpening by remember { mutableStateOf(false) }
     var showUrlScanDialog by remember { mutableStateOf(false) }
     var showResizeDialog by remember { mutableStateOf(false) }
     var showDisconnectDialog by remember { mutableStateOf(false) }
@@ -972,7 +982,7 @@ fun ConsoleScreen(
     val isHardwareKeyPromptActive = promptState is PromptRequest.BiometricPrompt || promptState is PromptRequest.YubiKeyPivPrompt
 
     // Check if any modal (menu or dialog) is currently active
-    val anyModalActive = showKeyboardSettings || showMenu || showUrlScanDialog || showResizeDialog ||
+    val anyModalActive = showKeyboardSettings || showMenu || menuOpening || showUrlScanDialog || showResizeDialog ||
         showDisconnectDialog || showSessionPickerDialog || showTextInputDialog || showConnectionInfoDialog ||
         showFailedCommandsDialog || tmuxMenuWindow != null || tmuxWindowToClose != null || tmuxWindowToRename != null ||
         tmuxSessionsOpen ||
@@ -1143,6 +1153,17 @@ fun ConsoleScreen(
             resizeSuspended = false
         }
     }
+    val imeSettledForMenu by rememberUpdatedState(!systemImeVisible && !imeAnimating)
+    LaunchedEffect(menuOpening) {
+        if (!menuOpening) return@LaunchedEffect
+        // A keyboard that does not go away does not keep the menu closed for long.
+        withTimeoutOrNull(MENU_IME_HIDE_TIMEOUT_MS) { snapshotFlow { imeSettledForMenu }.first { it } }
+        // One frame laid out without the keyboard, which the menu is placed in.
+        withFrameNanos { }
+        menuOpening = false
+        showMenu = true
+    }
+
     var hasImeBeenVisible by remember { mutableStateOf(false) }
     val latestCurrentBridgeId by rememberUpdatedState(currentBridgeId)
 
@@ -1510,7 +1531,9 @@ fun ConsoleScreen(
                                 keyboardAlwaysVisible = keyboardAlwaysVisible,
                                 showTerminalAccessibilityControls = showTerminalAccessibilityControls,
                                 pgUpDnGestureEnabled = pgUpDnGestureEnabled,
-                                showSoftwareKeyboard = showSoftwareKeyboard,
+                                // Hidden for the menu that waits for it, and while that menu is open, so
+                                // that it does not come back under the menu; back once the menu closed.
+                                showSoftwareKeyboard = showSoftwareKeyboard && !(menuOpening || (showMenu && menuImeWasVisible)),
                                 resizeSuspended = resizeSuspended,
                                 forceSize = forceSize,
                                 termFocusRequester = termFocusRequester,
@@ -1846,12 +1869,15 @@ fun ConsoleScreen(
                     Box {
                         IconButton(
                             onClick = {
+                                // A second tap while the menu waits for the keyboard would take
+                                // the keyboard as already gone and not bring it back.
+                                if (menuOpening) return@IconButton
                                 // Refresh menu state to update enabled/disabled items
                                 viewModel.refreshMenuState()
                                 menuImeWasVisible = imeVisible
                                 resizeSuspended = true
                                 autoHideJobRef.titleBarJob?.cancel()
-                                showMenu = true
+                                if (systemImeVisible || imeAnimating) menuOpening = true else showMenu = true
                             },
                         ) {
                             Icon(

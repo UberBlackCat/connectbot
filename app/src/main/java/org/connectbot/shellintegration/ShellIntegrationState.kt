@@ -78,6 +78,24 @@ class ShellIntegrationState(
     /** Commands with a non-zero exit status, newest first, at most [MAX_FAILED_COMMANDS]. */
     val failedCommands: StateFlow<List<ShellCommand>> = _failedCommands.asStateFlow()
 
+    private val _lastOutputInTerminal = MutableStateFlow(false)
+
+    /**
+     * Whether the terminal still holds the last finished command's output between the
+     * marks the shell sent around it. False before the first command finished and after
+     * [onScreenRedrawn]: a redrawn screen has the text, but not the marks.
+     */
+    val lastOutputInTerminal: StateFlow<Boolean> = _lastOutputInTerminal.asStateFlow()
+
+    /** The shell drew its prompt (`OSC 133 ; B`) and started no command since. */
+    private var atPrompt = false
+
+    /**
+     * The screen was redrawn while the running command ran: the mark where its output
+     * starts is gone, so its output cannot be told apart once it finished either.
+     */
+    private var redrawnWhileRunning = false
+
     /** Command line announced for the next command. */
     private var pendingText: String? = null
 
@@ -95,8 +113,25 @@ class ShellIntegrationState(
     fun onNewConnection() {
         scanner.reset()
         pendingText = null
+        atPrompt = false
         // The old shell is gone; its command can never report how it ended.
         closeQuietly()
+    }
+
+    /**
+     * The terminal's content was replaced by a redraw of the same screen without the
+     * shell's marks, such as a tmux window's screen capture, once all output before it was
+     * scanned. The last command's output can no longer be told apart in the terminal, nor
+     * can that of a command still running when it finishes.
+     *
+     * @return whether the shell waits at its prompt, so that the caller can mark the
+     *   prompt at the cursor again and the next command's output can be found
+     */
+    @Synchronized
+    fun onScreenRedrawn(): Boolean {
+        _lastOutputInTerminal.value = false
+        if (_command.value?.isRunning == true) redrawnWhileRunning = true
+        return atPrompt
     }
 
     /** Ends a running command without exit status and without reporting it as finished. */
@@ -125,8 +160,10 @@ class ShellIntegrationState(
             }
 
             ShellIntegrationEvent.CommandStarted -> {
+                atPrompt = false
                 if (_command.value?.isRunning == true) return
                 runningSince = monotonicClock()
+                redrawnWhileRunning = false
                 _command.value = ShellCommand(text = pendingText, startedAt = clock())
                 pendingText = null
             }
@@ -135,6 +172,7 @@ class ShellIntegrationState(
                 val running = _command.value?.takeIf { it.isRunning } ?: return
                 val finished = finish(running, event.exitCode)
                 _command.value = finished
+                _lastOutputInTerminal.value = !redrawnWhileRunning
                 if (finished.failed) {
                     _failedCommands.update { (listOf(finished) + it).take(MAX_FAILED_COMMANDS) }
                 }
@@ -146,9 +184,10 @@ class ShellIntegrationState(
                 // shell did not report. Close it quietly, without an exit status.
                 closeQuietly()
                 pendingText = null
+                atPrompt = false
             }
 
-            ShellIntegrationEvent.PromptEnded -> Unit
+            ShellIntegrationEvent.PromptEnded -> atPrompt = true
         }
     }
 

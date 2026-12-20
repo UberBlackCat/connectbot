@@ -1567,6 +1567,69 @@ class ConsoleScreenTest {
     }
 
     @Test
+    fun overflowMenuOpensOnlyOnceTheSoftKeyboardIsGone() {
+        showPlainConsole(shell = { null }, lastOutput = null)
+        val keyboard = shadowOf(composeTestRule.activity.getSystemService(InputMethodManager::class.java))
+        setImeInsets(visible = true)
+        assertTrue(keyboard.isSoftInputVisible)
+        val disconnect = composeTestRule.activity.getString(R.string.list_host_disconnect)
+
+        openOverflowMenu()
+        // Placed now, the menu would move under the finger while the keyboard goes away.
+        composeTestRule.onNodeWithText(disconnect).assertDoesNotExist()
+        assertFalse("The console hides the keyboard for the menu", keyboard.isSoftInputVisible)
+
+        setImeInsets(visible = false)
+        composeTestRule.onNodeWithText(disconnect).assertIsDisplayed()
+    }
+
+    @Test
+    fun secondTapWhileTheMenuWaitsForTheKeyboardIsIgnored() {
+        val viewModel = showPlainConsole(shell = { null }, lastOutput = null)
+        setImeInsets(visible = true)
+
+        openOverflowMenu()
+        openOverflowMenu()
+
+        org.mockito.Mockito.verify(viewModel, org.mockito.Mockito.times(1)).refreshMenuState()
+        setImeInsets(visible = false)
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.list_host_disconnect)).assertIsDisplayed()
+    }
+
+    @Test
+    fun overflowMenuOpensAfterASecondWhenTheKeyboardNeverReportsHidden() {
+        showPlainConsole(shell = { null }, lastOutput = null)
+        setImeInsets(visible = true)
+        val disconnect = composeTestRule.activity.getString(R.string.list_host_disconnect)
+        composeTestRule.mainClock.autoAdvance = false
+        try {
+            openOverflowMenu()
+            composeTestRule.mainClock.advanceTimeBy(900)
+            composeTestRule.onNodeWithText(disconnect).assertDoesNotExist()
+
+            // The insets still report the keyboard: the menu opens anyway.
+            composeTestRule.mainClock.advanceTimeBy(200)
+            composeTestRule.onNodeWithText(disconnect).assertIsDisplayed()
+        } finally {
+            composeTestRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
+    fun overflowMenuOpensAtOnceWithoutASoftKeyboard() {
+        showPlainConsole(shell = { null }, lastOutput = null)
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.button_more_options)).assertIsDisplayed()
+        composeTestRule.mainClock.autoAdvance = false
+        try {
+            openOverflowMenu()
+            composeTestRule.mainClock.advanceTimeByFrame()
+            composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.list_host_disconnect)).assertIsDisplayed()
+        } finally {
+            composeTestRule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test
     fun copyLastOutputIsDisabledWithoutAFinishedCommand() {
         showPlainConsole(shell = { null }, lastOutput = null)
         openOverflowMenu()
