@@ -39,6 +39,9 @@ import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
 import org.connectbot.tmux.TmuxPrefix
 import org.connectbot.tmux.TmuxPrefixKey
+import org.connectbot.tmux.TmuxSessionId
+import org.connectbot.tmux.TmuxSessionInfo
+import org.connectbot.tmux.TmuxSessionRef
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
@@ -73,6 +76,8 @@ class ConsoleViewModelTmuxTest {
     private val activity = MutableStateFlow<Map<TmuxWindowId, TmuxWindowActivity>>(emptyMap())
     private val shownRequests = mutableListOf<TmuxWindowId?>()
     private val prefix = TmuxPrefix()
+    private val currentSession = MutableStateFlow<TmuxSessionRef?>(null)
+    private val sessionsVersion = MutableStateFlow(0L)
 
     @Before
     fun setUp() {
@@ -87,6 +92,8 @@ class ConsoleViewModelTmuxTest {
         `when`(session.shownWindow).thenReturn(shown)
         `when`(session.activity).thenReturn(activity)
         `when`(session.prefix).thenReturn(prefix)
+        `when`(session.currentSession).thenReturn(currentSession)
+        `when`(session.sessionsVersion).thenReturn(sessionsVersion)
         // Like the engine: the shown window is whatever the app asked for last. Bounded, so
         // that two consoles undoing each other's window end the test instead of looping.
         doAnswer { invocation ->
@@ -646,6 +653,146 @@ class ConsoleViewModelTmuxTest {
     }
 
     @Test
+    fun switchedSessionReplacesTheTabsAndShowsItsFirstWindow() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        currentSession.value = TmuxSessionRef(TmuxSessionId(0), "main")
+        windows.value = listOf(window(0), window(1))
+        val viewModel = viewModel(host)
+        viewModel.selectTmuxWindow(TmuxWindowId(1))
+        advanceUntilIdle()
+        assertEquals(TmuxSessionRef(TmuxSessionId(0), "main"), viewModel.uiState.value.tmux?.currentSession)
+
+        // The engine forgets the windows of the session left, then names the new one.
+        shown.value = null
+        val (w5, w6) = listOf(window(5), window(6))
+        windows.value = listOf(w5, w6)
+        currentSession.value = TmuxSessionRef(TmuxSessionId(2), "work")
+        advanceUntilIdle()
+
+        val tmux = viewModel.uiState.value.tmux!!
+        assertEquals(listOf(w5, w6), tmux.windows)
+        assertEquals(TmuxWindowId(5), tmux.selectedWindow)
+        assertSame(w5.bridge, viewModel.uiState.value.terminalBridge)
+        assertEquals(TmuxWindowId(5), shown.value)
+        assertEquals(TmuxSessionRef(TmuxSessionId(2), "work"), tmux.currentSession)
+    }
+
+    @Test
+    fun sessionsAreListedOnlyWhileWatchedAndFollowEveryChange() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        val first = listOf(sessionInfo(0, "main", current = true))
+        val second = first + sessionInfo(1, "work")
+        `when`(session.listSessions()).thenReturn(first, second)
+        val viewModel = viewModel(host)
+        verify(session, never()).listSessions()
+        assertNull(viewModel.uiState.value.tmux?.sessions)
+
+        viewModel.watchTmuxSessions(true)
+        advanceUntilIdle()
+        assertEquals(first, viewModel.uiState.value.tmux?.sessions)
+
+        // tmux announced a change: listed again; later tab updates keep the list.
+        sessionsVersion.value++
+        advanceUntilIdle()
+        assertEquals(second, viewModel.uiState.value.tmux?.sessions)
+        windows.value = listOf(window(0), window(1))
+        advanceUntilIdle()
+        assertEquals(second, viewModel.uiState.value.tmux?.sessions)
+
+        viewModel.watchTmuxSessions(false)
+        advanceUntilIdle()
+        assertNull(viewModel.uiState.value.tmux?.sessions)
+        sessionsVersion.value++
+        advanceUntilIdle()
+        verify(session, org.mockito.Mockito.times(2)).listSessions()
+    }
+
+    @Test
+    fun newSessionIsCreatedThenShown() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        val calls = mutableListOf<String>()
+        `when`(session.newSession("build")).thenAnswer {
+            calls += "new"
+            TmuxSessionId(7)
+        }
+        `when`(session.switchSession(TmuxSessionId(7))).thenAnswer { calls += "switch" }
+        val viewModel = viewModel(host)
+
+        viewModel.newTmuxSession("  build\n")
+        advanceUntilIdle()
+
+        assertEquals(listOf("new", "switch"), calls)
+        assertNull(viewModel.uiState.value.tmux?.failure)
+    }
+
+    @Test
+    fun sessionNamesTmuxWouldChangeAreNeverSent() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        val viewModel = viewModel(host)
+
+        for (name in listOf("", "   ", "a:b", "v1.2")) {
+            viewModel.newTmuxSession(name)
+            viewModel.renameTmuxSession(TmuxSessionId(0), name)
+        }
+        advanceUntilIdle()
+
+        verify(session, never()).newSession(org.mockito.ArgumentMatchers.anyString())
+        verify(session, never()).renameSession(TmuxSessionId(org.mockito.ArgumentMatchers.anyInt()), org.mockito.ArgumentMatchers.anyString())
+        viewModel.renameTmuxSession(TmuxSessionId(0), " -my work ")
+        advanceUntilIdle()
+        verify(session).renameSession(TmuxSessionId(0), "-my work")
+    }
+
+    @Test
+    fun sessionNameRules() {
+        assertTrue(isValidTmuxSessionName("main"))
+        assertTrue(isValidTmuxSessionName("älter ✓ #1"))
+        assertFalse(isValidTmuxSessionName(""))
+        assertFalse(isValidTmuxSessionName(" "))
+        assertFalse(isValidTmuxSessionName("a:b"))
+        assertFalse(isValidTmuxSessionName("a.b"))
+    }
+
+    @Test
+    fun switchAndKillTargetTheChosenSession() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        `when`(session.killSession(TmuxSessionId(3), false)).thenReturn(true)
+        `when`(session.killSession(TmuxSessionId(0), true)).thenReturn(true)
+        val viewModel = viewModel(host)
+
+        viewModel.switchTmuxSession(TmuxSessionId(2))
+        viewModel.killTmuxSession(TmuxSessionId(3), allowLast = false)
+        viewModel.killTmuxSession(TmuxSessionId(0), allowLast = true)
+        advanceUntilIdle()
+
+        verify(session).switchSession(TmuxSessionId(2))
+        verify(session).killSession(TmuxSessionId(3), false)
+        verify(session).killSession(TmuxSessionId(0), true)
+        assertNull(viewModel.uiState.value.tmux?.failure)
+    }
+
+    @Test
+    fun killNotDoneBecauseTheSessionTurnedOutLastIsReported() = runTest {
+        val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
+        windows.value = listOf(window(0))
+        `when`(session.killSession(TmuxSessionId(0), false)).thenReturn(false)
+        `when`(session.switchSession(TmuxSessionId(9))).thenAnswer { throw IOException("tmux: can't find session") }
+        val viewModel = viewModel(host)
+
+        viewModel.killTmuxSession(TmuxSessionId(0), allowLast = false)
+        advanceUntilIdle()
+        assertEquals(TmuxAction.KILL_SESSION, viewModel.uiState.value.tmux?.failure?.action)
+
+        viewModel.switchTmuxSession(TmuxSessionId(9))
+        advanceUntilIdle()
+        assertEquals(TmuxAction.SWITCH_SESSION, viewModel.uiState.value.tmux?.failure?.action)
+    }
+
+    @Test
     fun aFailureIsReportedOnce() = runTest {
         val host = hostBridge(UUID(0, 1), MutableStateFlow(session))
         windows.value = listOf(window(0))
@@ -682,6 +829,7 @@ class ConsoleViewModelTmuxTest {
             `when`(session.shownWindow).thenReturn(shown)
             `when`(session.activity).thenReturn(MutableStateFlow(emptyMap()))
             `when`(session.prefix).thenReturn(TmuxPrefix())
+            `when`(session.currentSession).thenReturn(MutableStateFlow(null))
             doAnswer { invocation ->
                 val window = invocation.arguments[0] as TmuxWindowId?
                 shownRequests += window
@@ -712,6 +860,8 @@ class ConsoleViewModelTmuxTest {
         `when`(bridge.shellIntegration).thenReturn(ShellIntegrationState(clock = { 0L }, monotonicClock = { 0L }))
         return bridge
     }
+
+    private fun sessionInfo(id: Int, name: String, current: Boolean = false) = TmuxSessionInfo(TmuxSessionId(id), name, 1, 0, 0L, current)
 
     private fun window(index: Int) = TmuxWindow(
         id = TmuxWindowId(index),

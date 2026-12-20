@@ -126,8 +126,13 @@ object TmuxCommands {
     /** Stops this client from influencing the size of [window]. */
     fun clearWindowSize(window: TmuxWindowId) = "refresh-client -C $window:"
 
-    /** Pauses panes whose output is more than [seconds] behind, see [paneOutput]. */
-    fun pauseAfter(seconds: Int) = "refresh-client -f pause-after=$seconds"
+    /**
+     * Sets the flags of this control client: panes whose output is more than [pauseAfterSeconds]
+     * behind are paused (see [paneOutput]), and when the session it shows is killed, tmux moves
+     * it to another session instead of detaching it, whatever `detach-on-destroy` says; it
+     * exits only with the last session. tmux before 3.3 ignores flags it does not know.
+     */
+    fun clientFlags(pauseAfterSeconds: Int) = "refresh-client -f pause-after=$pauseAfterSeconds,no-detach-on-destroy"
 
     /**
      * What [paneOutput] asks tmux to do with a pane's output. Prefer [PAUSE] to stop a pane:
@@ -141,7 +146,10 @@ object TmuxCommands {
 
     fun listWindows() = "list-windows -F ${quote(WINDOW_FORMAT)}"
 
-    fun listSessions() = "list-sessions -F ${quote("#{session_id}\t#{session_attached}\t#{session_windows}\t#{session_activity}\t#{session_name}")}"
+    /** Output fields of [listSessions], separated by tabs; the name comes last. */
+    const val SESSION_FORMAT = "#{session_id}\t#{session_attached}\t#{session_windows}\t#{session_activity}\t#{session_name}"
+
+    fun listSessions() = "list-sessions -F ${quote(SESSION_FORMAT)}"
 
     fun paneState(target: TmuxWindowId? = null) = buildString {
         append("list-panes ")
@@ -171,6 +179,9 @@ object TmuxCommands {
     }
 
     fun version() = "display-message -p ${quote("#{version}")}"
+
+    /** Prints the ID of the session this client is attached to. */
+    fun attachedSession() = "display-message -p ${quote("#{session_id}")}"
 
     fun newWindow(name: String? = null) = buildString {
         append("new-window")
@@ -203,9 +214,20 @@ object TmuxCommands {
 
     fun killPane(pane: TmuxPaneId) = "kill-pane -t $pane"
 
-    fun switchSession(session: TmuxSessionId) = "switch-client -t $session"
+    /** Moves this client to [session]; tmux answers with `%session-changed`. */
+    fun switchSession(session: TmuxSessionId) = "switch-client -t ${quote(session.toString())}"
 
-    fun newSession(name: String) = "new-session -d -s ${quote(literalFormat(name))}"
+    /**
+     * Creates a session named [name] without attaching any client to it and prints its
+     * session ID. tmux expands the name as a format and replaces `:` and `.` with `_`.
+     */
+    fun newSession(name: String) = "new-session -d -P -F ${quote("#{session_id}")} -s ${quote(literalFormat(name))}"
+
+    /** As [renameWindow], `--` keeps a name that starts with `-` from being read as flags. */
+    fun renameSession(session: TmuxSessionId, name: String) = "rename-session -t ${quote(session.toString())} -- ${quote(literalFormat(name))}"
+
+    /** Kills [session]; a client attached to it is detached unless `detach-on-destroy` moves it on. */
+    fun killSession(session: TmuxSessionId) = "kill-session -t ${quote(session.toString())}"
 
     /**
      * The command ConnectBot runs on the server to attach in control mode. `-u` marks

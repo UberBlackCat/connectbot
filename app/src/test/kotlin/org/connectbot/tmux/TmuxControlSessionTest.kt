@@ -142,7 +142,7 @@ class TmuxControlSessionTest {
 
         assertEquals(
             listOf(
-                TmuxCommands.pauseAfter(TmuxControlSession.PAUSE_AFTER_SECONDS),
+                TmuxCommands.clientFlags(TmuxControlSession.PAUSE_AFTER_SECONDS),
                 TmuxCommands.listWindows(),
                 TmuxCommands.paneState(),
             ) + captureCommands(0, 0) + captureCommands(2, 1),
@@ -346,7 +346,7 @@ class TmuxControlSessionTest {
 
         // One batch per window and nothing else: no pane query for the "layout", no second capture.
         assertEquals(
-            listOf(TmuxCommands.pauseAfter(TmuxControlSession.PAUSE_AFTER_SECONDS), TmuxCommands.listWindows(), TmuxCommands.paneState()) +
+            listOf(TmuxCommands.clientFlags(TmuxControlSession.PAUSE_AFTER_SECONDS), TmuxCommands.listWindows(), TmuxCommands.paneState()) +
                 captureCommands(0, 0) + captureCommands(2, 1),
             sent,
         )
@@ -1067,6 +1067,244 @@ class TmuxControlSessionTest {
     }
 
     @Test
+    fun attachNamesTheSessionWithoutListingItsWindowsTwice() = runTest(io) {
+        session.start()
+        feed(transcriptLines().takeWhile { !it.decodeToString().startsWith("%extended-output") })
+
+        assertEquals(TmuxSessionRef(TmuxSessionId(0), "main"), session.currentSession.value)
+        // The attach's own %session-changed came before the window list, which already includes it.
+        assertEquals(1, sent.count { it == TmuxCommands.listWindows() })
+    }
+
+    @Test
+    fun switchedSessionReplacesTheWindowsAndClosesTheBridgesLeftBehind() = runTest(io) {
+        attachTwoWindows()
+        session.onWindowResized(TmuxWindowId(0), 100, 30)
+        session.showWindow(TmuxWindowId(0))
+        runCurrent()
+        reply()
+        feed("%output %2 news")
+        assertEquals(mapOf(TmuxWindowId(1) to TmuxWindowActivity.OUTPUT), session.activity.value)
+        val leftBehind = session.windows.value.map { it.bridge }
+        val version = session.sessionsVersion.value
+        sent.clear()
+
+        // switch-client, by this client or another one, or tmux moving it on from a killed session.
+        feed("%session-changed \$1 work")
+        assertEquals(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState()), sent)
+        reply("@5\t0\t1\tb25d,80x24,0,0,7\tb25d,80x24,0,0,7\tbuild")
+        reply(pane(7, 5, active = true))
+        // The window shown before keeps running in the other session; it gets back the other clients' size.
+        assertEquals(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState(), TmuxCommands.clearWindowSize(TmuxWindowId(0))) + captureCommands(7, 5), sent)
+        reply()
+        noAlternateScreen()
+        reply("build screen")
+        reply(pane(7, 5, active = true))
+
+        assertEquals(listOf(TmuxWindowId(5)), session.windows.value.map { it.id })
+        assertEquals(TmuxSessionRef(TmuxSessionId(1), "work"), session.currentSession.value)
+        assertTrue(session.sessionsVersion.value > version)
+        assertNull(session.shownWindow.value)
+        // No mark, emulator or bridge of the session left stays behind.
+        assertEquals(emptyMap<TmuxWindowId, TmuxWindowActivity>(), session.activity.value)
+        assertTrue(leftBehind.all { it.isDisconnected && it.isAwaitingClose() })
+        assertFalse(hostBridge.isDisconnected)
+        assertNull(finished)
+        val bridge = window(5).bridge
+        assertTrue(emulatorText(bridge).startsWith(RESET_SCREEN + "build screen"))
+
+        // Typed right after the switch: the new session's pane gets it.
+        sent.clear()
+        keyboardOf(bridge.terminalEmulator)("ls".encodeToByteArray())
+        runCurrent()
+        assertEquals(listOf("send-keys -H -t %7 6c 73"), sent)
+    }
+
+    @Test
+    fun paneLeftPausedInAnotherSessionIsContinuedWhenItsSessionIsShownAgain() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+        val chunk = "y".repeat(64 * 1024)
+
+        // The terminal falls behind on %0, and the client moves to another session before it caught up.
+        feedAtOnce(List(20) { "%extended-output %0 0 : $chunk" } + "%session-changed \$1 work")
+        assertEquals(listOf(pause(0), TmuxCommands.listWindows(), TmuxCommands.paneState()), sent)
+        reply()
+        reply("@5\t0\t1\tb25d,80x24,0,0,7\tb25d,80x24,0,0,7\tbuild")
+        reply(pane(7, 5, active = true))
+        noAlternateScreen()
+        reply("build screen")
+        reply(pane(7, 5, active = true))
+        // tmux keeps %0 paused for this client while it shows the other session.
+        assertTrue(sent.none { it == resume(0) })
+
+        sent.clear()
+        feed("%session-changed \$0 main")
+        reply(
+            "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",
+            "@1\t1\t0\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\t020a,80x24,0,0{40x24,0,0,1,39x24,41,0,2}\tlogs",
+        )
+        reply(pane(0, 0, active = true), pane(1, 1, active = false, width = 40), pane(2, 1, active = true, width = 39))
+        // Back in its session, %0 is continued before it is captured; the panes nobody paused need nothing.
+        assertEquals(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState(), resume(0)) + captureCommands(0, 0), sent)
+    }
+
+    @Test
+    fun currentSessionFollowsRenamesOfItselfOnly() = runTest(io) {
+        attachTwoWindows()
+        val version = session.sessionsVersion.value
+
+        feed("%session-renamed \$4 other")
+        assertEquals(TmuxSessionRef(TmuxSessionId(0), "main"), session.currentSession.value)
+        feed("%session-renamed \$0 work")
+        assertEquals(TmuxSessionRef(TmuxSessionId(0), "work"), session.currentSession.value)
+        // Each may change what the session list shows, as do new and killed sessions and moved clients.
+        feed("%sessions-changed", "%client-session-changed /dev/pts/3 \$4 other", "%unlinked-window-add @9")
+        assertEquals(version + 5, session.sessionsVersion.value)
+        assertTrue(sent.none { it == TmuxCommands.listSessions() })
+    }
+
+    @Test
+    fun sessionListCountsOnlyOtherClientsAndMarksThisClientsSession() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val listed = async { session.listSessions() }
+        runCurrent()
+        assertEquals(listOf(TmuxCommands.listSessions()), sent)
+        // This client is one of the two attached to $0.
+        reply("\$0\t2\t2\t1700000000\tmain", "\$3\t0\t1\t1700000100\twork\tlog", "\$4\t1\t3\t1700000200\tpc")
+
+        assertEquals(
+            listOf(
+                TmuxSessionInfo(TmuxSessionId(0), "main", 2, otherClients = 1, lastActivitySeconds = 1700000000, current = true),
+                TmuxSessionInfo(TmuxSessionId(3), "work\tlog", 1, otherClients = 0, lastActivitySeconds = 1700000100, current = false),
+                TmuxSessionInfo(TmuxSessionId(4), "pc", 3, otherClients = 1, lastActivitySeconds = 1700000200, current = false),
+            ),
+            listed.await(),
+        )
+    }
+
+    @Test
+    fun killingTheShownSessionMovesToTheHostSessionFirst() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val killed = async { session.killSession(TmuxSessionId(3), allowLast = false) }
+        runCurrent()
+        // tmux says which session the client shows, which may have changed since the app last heard.
+        assertEquals(listOf(TmuxCommands.attachedSession()), sent)
+        reply("\$3")
+        reply("\$2\t0\t1\t1\tother", "\$3\t1\t1\t1\twork", "\$0\t0\t2\t1\tmain")
+        reply()
+        reply()
+
+        assertTrue(killed.await())
+        // To the host's session ("main"), not to the first other one; killed only once the client moved.
+        assertEquals(
+            listOf(TmuxCommands.attachedSession(), TmuxCommands.listSessions(), TmuxCommands.switchSession(TmuxSessionId(0)), TmuxCommands.killSession(TmuxSessionId(3))),
+            sent,
+        )
+    }
+
+    @Test
+    fun killingTheShownSessionMovesToAnyOtherWithoutTheHostSession() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val killed = async { session.killSession(TmuxSessionId(0), allowLast = false) }
+        runCurrent()
+        reply("\$0")
+        reply("\$0\t1\t2\t1\tmain", "\$5\t1\t1\t1\tpc")
+        reply()
+        reply()
+
+        assertTrue(killed.await())
+        assertEquals(listOf(TmuxCommands.switchSession(TmuxSessionId(5)), TmuxCommands.killSession(TmuxSessionId(0))), sent.drop(2))
+    }
+
+    @Test
+    fun theLastSessionIsKilledOnlyWhenThatWasConfirmed() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val refused = async { session.killSession(TmuxSessionId(0), allowLast = false) }
+        runCurrent()
+        reply("\$0")
+        reply("\$0\t1\t2\t1\tmain")
+        assertFalse(refused.await())
+        assertTrue(sent.none { it.startsWith("kill-session") })
+
+        sent.clear()
+        val killed = async { session.killSession(TmuxSessionId(0), allowLast = true) }
+        runCurrent()
+        reply("\$0")
+        reply("\$0\t1\t2\t1\tmain")
+        reply()
+        assertTrue(killed.await())
+        assertEquals(listOf(TmuxCommands.attachedSession(), TmuxCommands.listSessions(), TmuxCommands.killSession(TmuxSessionId(0))), sent)
+        // tmux detaches the client and, without sessions, exits: control mode ends as for any exit.
+        feed("%sessions-changed", "%exit")
+        assertEquals(true, finished)
+        assertNull(session.currentSession.value)
+    }
+
+    @Test
+    fun killingTheShownSessionKillsNothingWhenTheSwitchFails() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val killed = async { runCatching { session.killSession(TmuxSessionId(0), allowLast = true) } }
+        runCurrent()
+        reply("\$0")
+        reply("\$0\t1\t2\t1\tmain", "\$5\t0\t1\t1\tpc")
+        // The other session went away meanwhile.
+        val number = replyNumber++
+        feed("%begin 1 $number 1", "can't find session: \$5", "%error 1 $number 1")
+
+        assertTrue(killed.await().exceptionOrNull() is TmuxCommandException)
+        assertTrue(sent.none { it.startsWith("kill-session") })
+    }
+
+    @Test
+    fun killingKillsNothingWhenTmuxDoesNotSayWhichSessionThisClientShows() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val killed = async { runCatching { session.killSession(TmuxSessionId(0), allowLast = true) } }
+        runCurrent()
+        reply("")
+
+        assertTrue(killed.await().exceptionOrNull() is java.io.IOException)
+        assertEquals(listOf(TmuxCommands.attachedSession()), sent)
+    }
+
+    @Test
+    fun killingAnotherSessionLeavesThisClientWhereItIs() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val killed = async { session.killSession(TmuxSessionId(4), allowLast = false) }
+        runCurrent()
+        reply("\$0")
+        reply()
+        assertTrue(killed.await())
+        assertEquals(listOf(TmuxCommands.attachedSession(), TmuxCommands.killSession(TmuxSessionId(4))), sent)
+    }
+
+    @Test
+    fun newSessionReturnsTheIdTmuxPrinted() = runTest(io) {
+        attachTwoWindows()
+        sent.clear()
+
+        val created = async { session.newSession("build") }
+        runCurrent()
+        reply("\$7")
+        assertEquals(TmuxSessionId(7), created.await())
+        assertEquals(listOf(TmuxCommands.newSession("build")), sent)
+    }
+
+    @Test
     fun pasteIsLeftToTmuxSoThatItIsBracketedWhenThePaneAskedForIt() = runTest(io) {
         attachTwoWindows()
         session.prefix.use(TmuxPrefixKey.parse("C-j"))
@@ -1244,12 +1482,13 @@ class TmuxControlSessionTest {
     private fun TestScope.startSession() {
         session.start()
         runCurrent()
-        assertEquals(TmuxCommands.pauseAfter(TmuxControlSession.PAUSE_AFTER_SECONDS), sent.first())
+        assertEquals(TmuxCommands.clientFlags(TmuxControlSession.PAUSE_AFTER_SECONDS), sent.first())
         reply()
     }
 
     private fun TestScope.attachTwoWindows(screenZero: List<String> = listOf("screen zero"), beforeCapture: TestScope.() -> Unit = {}) {
-        feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0")
+        // tmux names the session it attached right after the attach command's reply.
+        feed("\u001bP1000p%begin 1 1 0", "%end 1 1 0", "%session-changed \$0 main")
         startSession()
         reply(
             "@0\t0\t1\tb25d,80x24,0,0,0\tb25d,80x24,0,0,0\tzsh",

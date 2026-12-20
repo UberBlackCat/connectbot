@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
@@ -50,6 +51,9 @@ import org.connectbot.sshlib.PortForwarder
 import org.connectbot.terminal.ProgressState
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPrefixCommand
+import org.connectbot.tmux.TmuxSessionId
+import org.connectbot.tmux.TmuxSessionInfo
+import org.connectbot.tmux.TmuxSessionRef
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
@@ -116,6 +120,10 @@ data class ConsoleTmuxState(
     val activity: Map<TmuxWindowId, TmuxWindowActivity> = emptyMap(),
     /** The tmux prefix was typed and waits for the key after it. */
     val prefixPending: Boolean = false,
+    /** The tmux session the connection shows, once tmux announced it. */
+    val currentSession: TmuxSessionRef? = null,
+    /** The sessions on the server while the console lists them, see [ConsoleViewModel.watchTmuxSessions]; else null. */
+    val sessions: List<TmuxSessionInfo>? = null,
 ) {
     /** The marks the tabs show: never one on the selected tab, whose window is in view. */
     val tabMarks: Map<TmuxWindowId, TmuxWindowActivity>
@@ -134,7 +142,7 @@ data class ConsoleTmuxState(
  */
 data class TmuxActionFailure(val action: TmuxAction, val serial: Int)
 
-enum class TmuxAction { NEW_WINDOW, CLOSE_WINDOW, RENAME_WINDOW }
+enum class TmuxAction { NEW_WINDOW, CLOSE_WINDOW, RENAME_WINDOW, SWITCH_SESSION, NEW_SESSION, RENAME_SESSION, KILL_SESSION }
 
 /**
  * The window to show after [closed] disappeared: its nearest remaining neighbour on
@@ -153,11 +161,11 @@ internal fun tmuxNeighbourWindow(
     return current.firstOrNull()
 }
 
-/** Longest window name the console sends to tmux. */
+/** Longest window or session name the console sends to tmux. */
 internal const val TMUX_WINDOW_NAME_MAX_LENGTH = 64
 
 /**
- * [text] as a tmux window name can hold it: without line breaks and other control
+ * [text] as a tmux window or session name can hold it: without line breaks and other control
  * characters, and at most [TMUX_WINDOW_NAME_MAX_LENGTH] characters (code points) long.
  */
 internal fun tmuxWindowNameInput(text: String): String {
@@ -167,6 +175,12 @@ internal fun tmuxWindowNameInput(text: String): String {
     // Counted in code points, so that a character outside the BMP is never cut in half.
     return clean.substring(0, clean.offsetByCodePoints(0, TMUX_WINDOW_NAME_MAX_LENGTH))
 }
+
+/**
+ * Whether [name], as [tmuxWindowNameInput] left it, can name a tmux session: it must not
+ * be blank, and tmux would replace `:` and `.`, which separate the parts of its targets.
+ */
+internal fun isValidTmuxSessionName(name: String): Boolean = name.isNotBlank() && name.none { it == ':' || it == '.' }
 
 /**
  * The directory a tmux tab names for the shell's current directory [cwd]: its last
@@ -261,6 +275,15 @@ class ConsoleViewModel @Inject constructor(
 
     /** This console came on screen before it knew its host's tmux session; it takes the session's display at the next update. */
     private var takeOverTmuxDisplay = false
+
+    /** Whether the console lists the tmux sessions, see [watchTmuxSessions]. */
+    private var tmuxSessionsWatched = false
+
+    /** The engine whose sessions [tmuxSessionsJob] lists. */
+    private var tmuxSessionsSource: TmuxControlSession? = null
+
+    /** Keeps [ConsoleTmuxState.sessions] up to date while the console lists the tmux sessions. */
+    private var tmuxSessionsJob: Job? = null
 
     init {
         observeTmuxWindows()
@@ -528,8 +551,14 @@ class ConsoleViewModel @Inject constructor(
     private fun tmuxUpdates(bridge: TerminalBridge, session: TmuxControlSession?) = if (session == null) {
         flowOf(null)
     } else {
-        combine(session.windows.flatMapLatest(::tmuxDirectories), session.shownWindow, session.activity, session.prefix.pending) { (windows, directories), shown, activity, prefixPending ->
-            TmuxUpdate(bridge, session, windows, shown, directories, activity, prefixPending)
+        combine(
+            session.windows.flatMapLatest(::tmuxDirectories),
+            session.shownWindow,
+            session.activity,
+            session.prefix.pending,
+            session.currentSession,
+        ) { (windows, directories), shown, activity, prefixPending, current ->
+            TmuxUpdate(bridge, session, windows, shown, directories, activity, prefixPending, current)
         }
     }
 
@@ -549,6 +578,7 @@ class ConsoleViewModel @Inject constructor(
         val directories: Map<TmuxWindowId, String>,
         val activity: Map<TmuxWindowId, TmuxWindowActivity>,
         val prefixPending: Boolean,
+        val current: TmuxSessionRef?,
     )
 
     private fun onTmuxUpdate(update: TmuxUpdate?) {
@@ -559,6 +589,7 @@ class ConsoleViewModel @Inject constructor(
         }
         if (update == null) {
             _uiState.update { it.copy(tmux = null) }
+            syncTmuxSessionsJob()
             return
         }
         if (takeOverTmuxDisplay && consoleVisible.value) {
@@ -590,12 +621,24 @@ class ConsoleViewModel @Inject constructor(
         if (target != null) lastTmuxWindows[hostId] = target
         memory.order = ids
         _uiState.update { state ->
-            val failure = state.tmux?.takeIf { it.session === update.session }?.failure
+            val same = state.tmux?.takeIf { it.session === update.session }
             state.copy(
-                tmux = ConsoleTmuxState(update.hostBridge, update.session, update.windows, target, failure, update.directories, update.activity, update.prefixPending),
+                tmux = ConsoleTmuxState(
+                    update.hostBridge,
+                    update.session,
+                    update.windows,
+                    target,
+                    same?.failure,
+                    update.directories,
+                    update.activity,
+                    update.prefixPending,
+                    update.current,
+                    same?.sessions,
+                ),
             )
         }
         sizeTmuxWindow(update.session, target, update.shown)
+        syncTmuxSessionsJob()
     }
 
     /**
@@ -818,6 +861,83 @@ class ConsoleViewModel @Inject constructor(
             } catch (e: Exception) {
                 Timber.w(e, "Could not rename tmux window %s", window)
                 reportTmuxFailure(session, TmuxAction.RENAME_WINDOW)
+            }
+        }
+    }
+
+    /**
+     * While [watch], keeps [ConsoleTmuxState.sessions] listing the sessions on the tmux
+     * server of the current host, listed again whenever tmux announces a change to them.
+     */
+    fun watchTmuxSessions(watch: Boolean) {
+        tmuxSessionsWatched = watch
+        syncTmuxSessionsJob()
+    }
+
+    /** Lists the sessions of the engine the console shows while they are watched, and of no other. */
+    private fun syncTmuxSessionsJob() {
+        val session = _uiState.value.currentTmux?.session?.takeIf { tmuxSessionsWatched }
+        if (session === tmuxSessionsSource) return
+        tmuxSessionsJob?.cancel()
+        tmuxSessionsJob = null
+        tmuxSessionsSource = session
+        _uiState.update { state -> state.copy(tmux = state.tmux?.copy(sessions = null)) }
+        if (session == null) return
+        tmuxSessionsJob = viewModelScope.launch {
+            session.sessionsVersion.collectLatest {
+                try {
+                    val sessions = withContext(dispatchers.io) { session.listSessions() }
+                    _uiState.update { state -> state.copy(tmux = state.tmux?.takeIf { it.session === session }?.copy(sessions = sessions) ?: state.tmux) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Timber.w(e, "Could not list tmux sessions")
+                }
+            }
+        }
+    }
+
+    /** Moves the current host's connection to the tmux session [target]; its windows replace the tabs. */
+    fun switchTmuxSession(target: TmuxSessionId) {
+        runTmuxSessionAction(TmuxAction.SWITCH_SESSION) { it.switchSession(target) }
+    }
+
+    /** Creates a tmux session named [name] on the current host's server and moves the connection to it. */
+    fun newTmuxSession(name: String) {
+        val newName = tmuxWindowNameInput(name).trim()
+        if (!isValidTmuxSessionName(newName)) return
+        runTmuxSessionAction(TmuxAction.NEW_SESSION) { it.switchSession(it.newSession(newName)) }
+    }
+
+    /** Names the tmux session [target] [name]; the title and the list follow once tmux announced it. */
+    fun renameTmuxSession(target: TmuxSessionId, name: String) {
+        val newName = tmuxWindowNameInput(name).trim()
+        if (!isValidTmuxSessionName(newName)) return
+        runTmuxSessionAction(TmuxAction.RENAME_SESSION) { it.renameSession(target, newName) }
+    }
+
+    /**
+     * Kills the tmux session [target]; the user confirmed that its programs end. The
+     * connection first moves on from a session it shows. Only with [allowLast], which the
+     * user confirmed as such, may it be the last session, which ends control mode.
+     */
+    fun killTmuxSession(target: TmuxSessionId, allowLast: Boolean) {
+        runTmuxSessionAction(TmuxAction.KILL_SESSION) { session ->
+            // Another session the user saw has gone meanwhile: nothing is killed without asking again.
+            if (!session.killSession(target, allowLast)) throw IllegalStateException("tmux session $target is the last one")
+        }
+    }
+
+    private fun runTmuxSessionAction(action: TmuxAction, block: suspend (TmuxControlSession) -> Unit) {
+        val session = _uiState.value.currentTmux?.session ?: return
+        viewModelScope.launch {
+            try {
+                withContext(dispatchers.io) { block(session) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Timber.w(e, "tmux session action %s failed", action)
+                reportTmuxFailure(session, action)
             }
         }
     }

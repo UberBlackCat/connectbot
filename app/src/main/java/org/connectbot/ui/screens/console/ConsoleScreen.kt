@@ -178,6 +178,7 @@ import org.connectbot.terminal.Terminal
 import org.connectbot.terminal.TerminalAccessibilityOptions
 import org.connectbot.terminal.TerminalDimensions
 import org.connectbot.terminal.TerminalUrl
+import org.connectbot.tmux.TmuxSessionInfo
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowId
 import org.connectbot.ui.LoadingScreen
@@ -890,6 +891,37 @@ fun ConsoleScreen(
         if (tmuxWindowToClose?.id !in open) tmuxWindowToClose = null
         if (tmuxWindowToRename?.id !in open) tmuxWindowToRename = null
     }
+    // The tmux sessions dialog, and the dialogs it opens in its place.
+    var showTmuxSessions by remember { mutableStateOf(false) }
+    var showNewTmuxSession by remember { mutableStateOf(false) }
+    var tmuxSessionToRename by remember { mutableStateOf<TmuxSessionInfo?>(null) }
+    var tmuxSessionToKill by remember { mutableStateOf<TmuxSessionInfo?>(null) }
+    val tmuxSessionsOpen = tmux != null && showTmuxSessions
+    LaunchedEffect(tmux == null) {
+        // Control mode ended: nothing is left to list.
+        if (tmux == null) {
+            showTmuxSessions = false
+            showNewTmuxSession = false
+            tmuxSessionToRename = null
+            tmuxSessionToKill = null
+        }
+    }
+    // The sessions are listed, and kept up to date, only while the dialogs need them.
+    DisposableEffect(tmuxSessionsOpen) {
+        if (tmuxSessionsOpen) viewModel.watchTmuxSessions(true)
+        onDispose { if (tmuxSessionsOpen) viewModel.watchTmuxSessions(false) }
+    }
+    // A session can end on the server while its rename or kill dialog is open.
+    // Without a list, such as after a reconnect, whether a session is the last one is unknown.
+    LaunchedEffect(tmux?.sessions) {
+        val listed = tmux?.sessions
+        if (listed == null) {
+            tmuxSessionToKill = null
+            return@LaunchedEffect
+        }
+        if (listed.none { it.id == tmuxSessionToRename?.id }) tmuxSessionToRename = null
+        if (listed.none { it.id == tmuxSessionToKill?.id }) tmuxSessionToKill = null
+    }
     currentBridge?.takeIf { it.transport?.supportsZmodem == true }?.let { key(it) { ZmodemTransferDialog(it) } }
     val currentBridgeId = currentBridge?.host?.id
     var fontSizeNotice by remember(currentBridge) { mutableStateOf<FontSizeNoticeState?>(null) }
@@ -943,6 +975,7 @@ fun ConsoleScreen(
     val anyModalActive = showKeyboardSettings || showMenu || showUrlScanDialog || showResizeDialog ||
         showDisconnectDialog || showSessionPickerDialog || showTextInputDialog || showConnectionInfoDialog ||
         showFailedCommandsDialog || tmuxMenuWindow != null || tmuxWindowToClose != null || tmuxWindowToRename != null ||
+        tmuxSessionsOpen ||
         isHardwareKeyPromptActive || currentAuthBanner != null
 
     fun restartTitleBarTimer() {
@@ -1230,6 +1263,10 @@ fun ConsoleScreen(
     val tmuxNewWindowFailed = stringResource(R.string.console_tmux_new_window_failed)
     val tmuxCloseWindowFailed = stringResource(R.string.console_tmux_close_window_failed)
     val tmuxRenameWindowFailed = stringResource(R.string.console_tmux_rename_window_failed)
+    val tmuxSwitchSessionFailed = stringResource(R.string.console_tmux_switch_session_failed)
+    val tmuxNewSessionFailed = stringResource(R.string.console_tmux_new_session_failed)
+    val tmuxRenameSessionFailed = stringResource(R.string.console_tmux_rename_session_failed)
+    val tmuxKillSessionFailed = stringResource(R.string.console_tmux_kill_session_failed)
     LaunchedEffect(tmux?.failure) {
         val failure = tmux?.failure ?: return@LaunchedEffect
         // Reported once: a console that comes back does not show it again.
@@ -1241,6 +1278,10 @@ fun ConsoleScreen(
                     TmuxAction.NEW_WINDOW -> tmuxNewWindowFailed
                     TmuxAction.CLOSE_WINDOW -> tmuxCloseWindowFailed
                     TmuxAction.RENAME_WINDOW -> tmuxRenameWindowFailed
+                    TmuxAction.SWITCH_SESSION -> tmuxSwitchSessionFailed
+                    TmuxAction.NEW_SESSION -> tmuxNewSessionFailed
+                    TmuxAction.RENAME_SESSION -> tmuxRenameSessionFailed
+                    TmuxAction.KILL_SESSION -> tmuxKillSessionFailed
                 },
             )
         }
@@ -1608,6 +1649,60 @@ fun ConsoleScreen(
             )
         }
 
+        if (tmuxSessionsOpen) {
+            val sessions = tmux?.sessions
+            val renaming = tmuxSessionToRename
+            val killing = tmuxSessionToKill
+            when {
+                showNewTmuxSession -> TmuxSessionNameDialog(
+                    session = null,
+                    onDismiss = { showNewTmuxSession = false },
+                    onConfirm = { name ->
+                        showNewTmuxSession = false
+                        showTmuxSessions = false
+                        viewModel.newTmuxSession(name)
+                    },
+                )
+
+                renaming != null -> TmuxSessionNameDialog(
+                    session = renaming,
+                    onDismiss = { tmuxSessionToRename = null },
+                    onConfirm = { name ->
+                        tmuxSessionToRename = null
+                        viewModel.renameTmuxSession(renaming.id, name)
+                    },
+                )
+
+                killing != null && sessions != null -> {
+                    val last = sessions.none { it.id != killing.id }
+                    TmuxKillSessionDialog(
+                        session = killing,
+                        last = last,
+                        onDismiss = { tmuxSessionToKill = null },
+                        onConfirm = {
+                            tmuxSessionToKill = null
+                            // The connection moves on from the session it shows, or ends with the last one.
+                            if (killing.current || last) showTmuxSessions = false
+                            viewModel.killTmuxSession(killing.id, allowLast = last)
+                        },
+                    )
+                }
+
+                else -> TmuxSessionsDialog(
+                    sessions = sessions,
+                    now = System.currentTimeMillis(),
+                    onDismiss = { showTmuxSessions = false },
+                    onSwitch = { session ->
+                        showTmuxSessions = false
+                        if (!session.current) viewModel.switchTmuxSession(session.id)
+                    },
+                    onNewSession = { showNewTmuxSession = true },
+                    onRename = { tmuxSessionToRename = it },
+                    onKill = { tmuxSessionToKill = it },
+                )
+            }
+        }
+
         tmuxWindowToClose?.let { window ->
             TmuxCloseWindowDialog(
                 window = window,
@@ -1678,9 +1773,14 @@ fun ConsoleScreen(
             val density = LocalDensity.current
             TopAppBar(
                 title = {
+                    val nickname = hostBridge?.host?.nickname
+                    val tmuxSession = tmux?.currentSession?.name
                     Text(
-                        hostBridge?.host?.nickname
-                            ?: stringResource(R.string.console_default_title),
+                        if (nickname != null && tmuxSession != null) {
+                            stringResource(R.string.console_tmux_title, nickname, tmuxSession)
+                        } else {
+                            nickname ?: stringResource(R.string.console_default_title)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1797,6 +1897,19 @@ fun ConsoleScreen(
                                         selectBridgePreservingKeyboard(uiState.currentBridgeIndex + 1)
                                     },
                                     enabled = uiState.currentBridgeIndex < uiState.bridges.lastIndex,
+                                )
+                            }
+
+                            if (tmux != null) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.console_menu_tmux_sessions)) },
+                                    onClick = {
+                                        showMenu = false
+                                        showTmuxSessions = true
+                                    },
+                                    leadingIcon = {
+                                        Icon(Icons.Default.SwapHoriz, contentDescription = null)
+                                    },
                                 )
                             }
 

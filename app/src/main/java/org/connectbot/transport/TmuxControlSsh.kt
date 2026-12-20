@@ -154,7 +154,7 @@ class TmuxControlSsh : SSH {
             val hostOutput = Channel<ByteArray>(Channel.UNLIMITED)
             lateinit var started: Control
             val session = TmuxControlSession(
-                sessionName = name,
+                hostSessionName = name,
                 client = tmux,
                 scope = scope,
                 createWindowBridge = { transport -> checkNotNull(hostBridge).createTmuxWindowBridge(transport) },

@@ -85,6 +85,7 @@ class ConsoleViewModelShellIntegrationTest {
         `when`(session.shownWindow).thenReturn(shown)
         `when`(session.activity).thenReturn(MutableStateFlow(emptyMap()))
         `when`(session.prefix).thenReturn(TmuxPrefix())
+        `when`(session.currentSession).thenReturn(MutableStateFlow(null))
         doAnswer {
             shown.value = it.arguments[0] as TmuxWindowId?
             null
@@ -390,6 +391,7 @@ class ConsoleViewModelShellIntegrationTest {
         `when`(again.shownWindow).thenReturn(againShown)
         `when`(again.activity).thenReturn(MutableStateFlow(emptyMap()))
         `when`(again.prefix).thenReturn(TmuxPrefix())
+        `when`(again.currentSession).thenReturn(MutableStateFlow(null))
         doAnswer {
             shownRequests += it.arguments[0] as TmuxWindowId?
             againShown.value = it.arguments[0] as TmuxWindowId?

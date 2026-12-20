@@ -125,6 +125,8 @@ class TmuxCommandsTest {
 
     @Test
     fun sizesAndOutputControl() {
+        // One command: the client is moved on from a killed session whatever detach-on-destroy says.
+        assertEquals("refresh-client -f pause-after=10,no-detach-on-destroy", TmuxCommands.clientFlags(10))
         assertEquals("refresh-client -C 60x20", TmuxCommands.clientSize(60, 20))
         assertEquals("refresh-client -C @4:100x30", TmuxCommands.windowSize(TmuxWindowId(4), 100, 30))
         assertEquals("refresh-client -C @4:", TmuxCommands.clearWindowSize(TmuxWindowId(4)))
@@ -151,6 +153,17 @@ class TmuxCommandsTest {
             assertFalse(name, TmuxCommands.isValidSessionName(name))
         }
         assertTrue(TmuxCommands.isValidSessionName(TmuxCommands.DEFAULT_SESSION_NAME))
+    }
+
+    @Test
+    fun sessionCommandsQuoteTheirTargetsAndNames() {
+        // Quoted, `$` never reaches tmux's parser as a variable.
+        assertEquals("switch-client -t '\$3'", TmuxCommands.switchSession(TmuxSessionId(3)))
+        assertEquals("kill-session -t '\$3'", TmuxCommands.killSession(TmuxSessionId(3)))
+        // tmux expands session names as formats; `--` ends the flags before a leading `-`.
+        assertEquals("rename-session -t '\$1' -- '-my ##1 it'\\''s'", TmuxCommands.renameSession(TmuxSessionId(1), "-my #1 it's"))
+        assertEquals("new-session -d -P -F '#{session_id}' -s 'build ##2'", TmuxCommands.newSession("build #2"))
+        assertEquals("display-message -p '#{session_id}'", TmuxCommands.attachedSession())
     }
 
     @Test

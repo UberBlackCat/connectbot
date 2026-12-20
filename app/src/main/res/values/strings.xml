@@ -796,6 +796,57 @@
 	<string name="console_tmux_new_window_failed">Could not open a tmux window</string>
 	<!-- Snackbar when tmux did not close the window the user asked to close. -->
 	<string name="console_tmux_close_window_failed">Could not close the tmux window</string>
+	<!-- Console title on a host in tmux control mode; %1$s is the host's nickname, %2$s the name of the tmux session shown, for example "example · main". -->
+	<string name="console_tmux_title">%1$s · %2$s</string>
+	<!-- Console overflow menu entry on a host in tmux control mode; opens the list of tmux sessions on the server to switch to, create, rename or kill one. -->
+	<string name="console_menu_tmux_sessions">Switch tmux session</string>
+	<!-- Title of the dialog that lists the tmux sessions on the server of the current host. -->
+	<string name="console_tmux_sessions_title">tmux sessions</string>
+	<!-- Button in the tmux sessions dialog that asks for the name of a new tmux session and then shows it. -->
+	<string name="console_tmux_new_session">New session</string>
+	<!-- Number of windows of a tmux session, in a row of the tmux sessions dialog. -->
+	<plurals name="console_tmux_session_windows">
+		<item quantity="one">%d window</item>
+		<item quantity="other">%d windows</item>
+	</plurals>
+	<!-- Details below a tmux session's name in the tmux sessions dialog; %1$s is the number of windows such as "3 windows", %2$s when the session was last used, such as "5 minutes ago". -->
+	<string name="console_tmux_session_details">%1$s · %2$s</string>
+	<!-- Like console_tmux_session_details, for a session another tmux client (such as a computer) is attached to; "attached" is tmux's own term. -->
+	<string name="console_tmux_session_details_attached">%1$s · attached · %2$s</string>
+	<!-- Content description (accessibility) of the check mark beside the tmux session the console shows, in the tmux sessions dialog. -->
+	<string name="console_tmux_session_current">Current session</string>
+	<!-- Accessibility label of tapping a row in the tmux sessions dialog, which shows that session. -->
+	<string name="console_tmux_switch_to_session">Switch to session</string>
+	<!-- Content description of the button at the end of a row in the tmux sessions dialog that opens a menu to rename or kill the session. -->
+	<string name="console_tmux_session_actions">Session actions</string>
+	<!-- Menu item of a row in the tmux sessions dialog; opens a dialog to rename the tmux session. -->
+	<string name="console_tmux_rename_session">Rename session</string>
+	<!-- Title of the dialog that renames a tmux session; the text field below holds the session's current name. -->
+	<string name="console_tmux_rename_session_title">Rename tmux session</string>
+	<!-- Confirm button of the dialog that renames a tmux session. -->
+	<string name="console_tmux_rename_session_confirm">Rename</string>
+	<!-- Title of the dialog that asks for the name of a new tmux session. -->
+	<string name="console_tmux_new_session_title">New tmux session</string>
+	<!-- Confirm button of the dialog that creates a new tmux session and shows it. -->
+	<string name="console_tmux_new_session_confirm">Create</string>
+	<!-- Helper text below the name field of the new and rename tmux session dialogs; tmux would replace these characters, which separate the parts of its targets. -->
+	<string name="console_tmux_session_name_hint">A name is required and cannot contain “:” or “.”.</string>
+	<!-- Menu item of a row in the tmux sessions dialog; asks before the tmux session is killed. -->
+	<string name="console_tmux_kill_session">Kill session</string>
+	<!-- Confirmation before a tmux session is killed on the server; %1$s is the session name. -->
+	<string name="console_tmux_kill_session_confirm">Kill tmux session “%1$s”? Programs running in it are ended.</string>
+	<!-- Confirmation before the only tmux session on the server is killed, which ends tmux control mode and disconnects the host; %1$s is the session name. -->
+	<string name="console_tmux_kill_last_session_confirm">“%1$s” is the last tmux session. Killing it ends the programs running in it and disconnects.</string>
+	<!-- Confirm button of the dialogs that kill a tmux session. -->
+	<string name="console_tmux_kill_session_button">Kill</string>
+	<!-- Snackbar when tmux did not switch to the session the user chose. -->
+	<string name="console_tmux_switch_session_failed">Could not switch the tmux session</string>
+	<!-- Snackbar when tmux did not create the new session the user asked for. -->
+	<string name="console_tmux_new_session_failed">Could not create the tmux session</string>
+	<!-- Snackbar when tmux did not rename the session the user asked to rename. -->
+	<string name="console_tmux_rename_session_failed">Could not rename the tmux session</string>
+	<!-- Snackbar when the tmux session the user asked to kill was not killed. -->
+	<string name="console_tmux_kill_session_failed">Could not kill the tmux session</string>
 	<!-- Button to switch to the previous active terminal session. -->
 	<string name="console_previous_session">Previous session</string>
 	<!-- Button to switch to the next active terminal session. -->

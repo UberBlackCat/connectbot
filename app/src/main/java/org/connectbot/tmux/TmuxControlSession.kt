@@ -27,6 +27,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.connectbot.data.entity.TmuxBackgroundWindows
@@ -45,6 +46,22 @@ data class TmuxWindow(
     val name: String,
     val activePane: TmuxPaneId,
     val bridge: TerminalBridge,
+)
+
+/** The tmux session this client is attached to. */
+data class TmuxSessionRef(val id: TmuxSessionId, val name: String)
+
+/** A session on the tmux server, as `list-sessions` reports it. */
+data class TmuxSessionInfo(
+    val id: TmuxSessionId,
+    val name: String,
+    val windows: Int,
+    /** Clients attached to the session apart from this one. */
+    val otherClients: Int,
+    /** When the session was last used, in seconds since the epoch by the server's clock. */
+    val lastActivitySeconds: Long,
+    /** Whether this client is attached to the session. */
+    val current: Boolean,
 )
 
 /** What happened in a window while the app did not show it. */
@@ -72,11 +89,19 @@ enum class TmuxWindowActivity {
  * panes of windows that are not shown stay paused, so tmux drops their output, and a
  * window is captured again when it is shown.
  *
+ * The client shows one session at a time. When it moves to another session, by
+ * [switchSession] or because another client or the server moved it, the windows are
+ * listed and captured again as on attach, and the bridges of the windows left behind
+ * are closed.
+ *
  * All tmux state is handled by one coroutine in [scope], in the order tmux sent it.
  */
 class TmuxControlSession internal constructor(
-    /** Name of the attached tmux session. */
-    val sessionName: String,
+    /**
+     * The session the host attaches on connect. Before the shown session is killed, this
+     * client moves to it if it is another one.
+     */
+    val hostSessionName: String,
     private val client: TmuxControlClient,
     private val scope: CoroutineScope,
     private val createWindowBridge: (TmuxWindowTransport) -> TerminalBridge,
@@ -101,6 +126,19 @@ class TmuxControlSession internal constructor(
      * outranks output. Stays empty with [TmuxBackgroundWindows.SHOWN_ONLY].
      */
     val activity: StateFlow<Map<TmuxWindowId, TmuxWindowActivity>> = _activity.asStateFlow()
+
+    private val _currentSession = MutableStateFlow<TmuxSessionRef?>(null)
+
+    /** The session this client is attached to, as tmux announced it; null until it did. */
+    val currentSession: StateFlow<TmuxSessionRef?> = _currentSession.asStateFlow()
+
+    private val _sessionsVersion = MutableStateFlow(0L)
+
+    /**
+     * Grows whenever tmux announced a change that [listSessions] may report: a session
+     * was created, renamed or killed, gained or lost windows, or a client moved.
+     */
+    val sessionsVersion: StateFlow<Long> = _sessionsVersion.asStateFlow()
 
     /** The tmux prefix, emulated for the keys typed into the session's windows. */
     val prefix = TmuxPrefix()
@@ -180,6 +218,13 @@ class TmuxControlSession internal constructor(
      */
     private val hiddenPanes = HashSet<TmuxPaneId>()
 
+    /**
+     * Panes this client paused in windows of a session it left. tmux keeps the pause of a
+     * pane for the client, also across sessions, so the pane is continued once a session
+     * with its window is shown again.
+     */
+    private val pausedAway = HashSet<TmuxPaneId>()
+
     /** Pause commands built for [fireAndForget], by command, until they are sent. */
     private val pauseCommands = HashMap<String, TmuxPaneId>()
 
@@ -207,8 +252,9 @@ class TmuxControlSession internal constructor(
         }
         eventJob = scope.launch {
             try {
-                // tmux 3.2 and later: a pane this client falls behind on is paused instead of queued.
-                fireAndForget(listOf(TmuxCommands.pauseAfter(PAUSE_AFTER_SECONDS)))
+                // tmux 3.2 and later: a pane this client falls behind on is paused instead of queued;
+                // a killed session moves this client on rather than ending control mode.
+                fireAndForget(listOf(TmuxCommands.clientFlags(PAUSE_AFTER_SECONDS)))
                 synchronize()
                 for (event in events) handle(event)
             } catch (e: CancellationException) {
@@ -250,6 +296,56 @@ class TmuxControlSession internal constructor(
      */
     suspend fun renameWindow(window: TmuxWindowId, name: String?) {
         client.commandOrThrow(if (name == null) TmuxCommands.automaticRename(window) else TmuxCommands.renameWindow(window, name))
+    }
+
+    /** The sessions on the server, in tmux's order. Call off the main thread. */
+    suspend fun listSessions(): List<TmuxSessionInfo> {
+        val result = client.commandOrThrow(TmuxCommands.listSessions())
+        return parseSessions(result, _currentSession.value?.id)
+    }
+
+    /**
+     * Moves this client to [session]. Its windows replace the windows in [windows] once
+     * tmux announced the change; the session left keeps running. Call off the main thread.
+     */
+    suspend fun switchSession(session: TmuxSessionId) {
+        client.commandOrThrow(TmuxCommands.switchSession(session))
+    }
+
+    /** Creates a session named [name] that no client is attached to and returns its ID. Call off the main thread. */
+    suspend fun newSession(name: String): TmuxSessionId {
+        val reply = client.commandOrThrow(TmuxCommands.newSession(name))
+        return TmuxSessionId.parse(reply.text.trim()) ?: throw IOException("tmux: unexpected new-session reply")
+    }
+
+    /** Names [session] [name] on the server. Call off the main thread. */
+    suspend fun renameSession(session: TmuxSessionId, name: String) {
+        client.commandOrThrow(TmuxCommands.renameSession(session, name))
+    }
+
+    /**
+     * Kills [session], ending the programs in it. When it is the session this client is
+     * attached to, the client first moves to the host's session [hostSessionName], else
+     * to any other, so that it stays attached. Without another session, the session is
+     * killed only if [allowLast]; tmux then ends control mode. Returns false when it
+     * was not killed for that reason. Call off the main thread.
+     */
+    suspend fun killSession(session: TmuxSessionId, allowLast: Boolean): Boolean {
+        // Asked from tmux: another client or the server may have moved this one meanwhile.
+        val reply = client.commandOrThrow(TmuxCommands.attachedSession()).text.trim()
+        // Without knowing, killing could detach this client: nothing is killed.
+        val attached = TmuxSessionId.parse(reply) ?: throw IOException("tmux: unexpected attached session \"$reply\"")
+        if (attached == session) {
+            val others = listSessions().filter { it.id != session }
+            val next = others.firstOrNull { it.name == hostSessionName } ?: others.firstOrNull()
+            if (next != null) {
+                switchSession(next.id)
+            } else if (!allowLast) {
+                return false
+            }
+        }
+        client.commandOrThrow(TmuxCommands.killSession(session))
+        return true
     }
 
     internal fun onWindowResized(window: TmuxWindowId, columns: Int, rows: Int) {
@@ -367,13 +463,17 @@ class TmuxControlSession internal constructor(
             }
 
             is TmuxNotification.WindowAdd -> {
+                sessionsChanged()
                 if (structural && notification.linked && !entries.containsKey(notification.window)) {
                     addWindow(notification.window)
                 }
             }
 
             // A window killed in this session can be announced as unlinked already.
-            is TmuxNotification.WindowClose -> removeWindow(notification.window)
+            is TmuxNotification.WindowClose -> {
+                sessionsChanged()
+                removeWindow(notification.window)
+            }
 
             is TmuxNotification.WindowRenamed -> {
                 val entry = entries[notification.window] ?: return
@@ -409,7 +509,19 @@ class TmuxControlSession internal constructor(
                 }
             }
 
-            is TmuxNotification.SessionChanged -> if (structural) synchronize()
+            is TmuxNotification.SessionChanged -> {
+                // The windows go first, so that the session never names windows it does not have.
+                if (structural) synchronize()
+                _currentSession.value = TmuxSessionRef(notification.session, notification.name)
+                sessionsChanged()
+            }
+
+            is TmuxNotification.SessionRenamed -> {
+                _currentSession.update { current -> current?.takeIf { it.id == notification.session }?.copy(name = notification.name) ?: current }
+                sessionsChanged()
+            }
+
+            is TmuxNotification.SessionsChanged, is TmuxNotification.ClientSessionChanged, is TmuxNotification.ClientDetached -> sessionsChanged()
 
             is TmuxNotification.Exit -> finish()
 
@@ -500,6 +612,10 @@ class TmuxControlSession internal constructor(
         _activity.value += window to kind
     }
 
+    private fun sessionsChanged() {
+        _sessionsVersion.update { it + 1 }
+    }
+
     /** Reconciles the window list with tmux, for attaching and after the client changed sessions. */
     private suspend fun synchronize() {
         val (windowsReply, panesReply) = client.send(listOf(TmuxCommands.listWindows(), TmuxCommands.paneState())).map { it.await() }
@@ -510,8 +626,9 @@ class TmuxControlSession internal constructor(
         val panes = parsePanes(panesReply.result)
         val active = panes.filter { it.active }.associate { it.window to it.pane }
         val windowPanes = panes.groupBy({ it.window }, { it.pane })
+        // Windows of the session left: they keep running on the server.
         for (id in entries.keys.toList()) {
-            if (listed.none { it.id == id }) removeWindow(id)
+            if (listed.none { it.id == id }) removeWindow(id, leftBehind = true)
         }
         val toCapture = mutableListOf<Entry>()
         for (window in listed) {
@@ -565,13 +682,23 @@ class TmuxControlSession internal constructor(
         val bridge = createWindowBridge(transport)
         return Entry(window.id, window.index, window.name, pane, transport, bridge).also {
             it.panes = panes.toSet() + pane
+            // Still paused from an earlier visit to its session: the next pane output commands continue it.
+            hiddenPanes += it.panes.filter(pausedAway::remove)
             entries[window.id] = it
         }
     }
 
-    private fun removeWindow(window: TmuxWindowId) {
+    /**
+     * Forgets [window] and closes its bridge. A window [leftBehind] by a change of session
+     * still exists: it gives back its size, and its panes this client paused stay paused.
+     */
+    private suspend fun removeWindow(window: TmuxWindowId, leftBehind: Boolean = false) {
         val entry = entries.remove(window) ?: return
         sizes.remove(window)
+        if (leftBehind) {
+            pausedAway += entry.panes.filter { it in hiddenPanes || it == entry.backlogPane }
+            if (shown == window) fireAndForget(listOf(TmuxCommands.clearWindowSize(window)))
+        }
         hiddenPanes.removeAll(entry.panes)
         ownPauses.keys.removeAll(entry.panes)
         _activity.value -= window
@@ -655,6 +782,7 @@ class TmuxControlSession internal constructor(
         val ending = entries.values.toList()
         entries.clear()
         _windows.value = emptyList()
+        _currentSession.value = null
         _shownWindow.value = null
         _activity.value = emptyMap()
         ending.forEach(::dispose)
@@ -741,6 +869,22 @@ class TmuxControlSession internal constructor(
             if (fields.size < 6) return@mapNotNull null
             val id = TmuxWindowId.parse(fields[0]) ?: return@mapNotNull null
             WindowInfo(id, fields[1].toIntOrNull() ?: return@mapNotNull null, fields[5])
+        }
+
+        /** Rows of [TmuxCommands.listSessions]; [current] is the session this client is attached to. */
+        fun parseSessions(result: TmuxCommandResult, current: TmuxSessionId?): List<TmuxSessionInfo> = result.textLines.mapNotNull { line ->
+            val fields = line.split('\t', limit = 5)
+            if (fields.size < 5) return@mapNotNull null
+            val id = TmuxSessionId.parse(fields[0]) ?: return@mapNotNull null
+            val attached = fields[1].toIntOrNull() ?: 0
+            TmuxSessionInfo(
+                id = id,
+                name = fields[4],
+                windows = fields[2].toIntOrNull() ?: 0,
+                otherClients = (if (id == current) attached - 1 else attached).coerceAtLeast(0),
+                lastActivitySeconds = fields[3].toLongOrNull() ?: 0L,
+                current = id == current,
+            )
         }
 
         /** Rows of [TmuxCommands.paneState]. */

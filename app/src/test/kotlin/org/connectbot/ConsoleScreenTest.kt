@@ -107,6 +107,9 @@ import org.connectbot.terminal.TerminalUrl
 import org.connectbot.terminal.TerminalUrlSource
 import org.connectbot.tmux.TmuxControlSession
 import org.connectbot.tmux.TmuxPaneId
+import org.connectbot.tmux.TmuxSessionId
+import org.connectbot.tmux.TmuxSessionInfo
+import org.connectbot.tmux.TmuxSessionRef
 import org.connectbot.tmux.TmuxWindow
 import org.connectbot.tmux.TmuxWindowActivity
 import org.connectbot.tmux.TmuxWindowId
@@ -1107,13 +1110,24 @@ class ConsoleScreenTest {
         otherHosts: List<TerminalBridge> = emptyList(),
         directories: Map<TmuxWindowId, String> = emptyMap(),
         activity: Map<TmuxWindowId, TmuxWindowActivity> = emptyMap(),
+        currentSession: TmuxSessionRef? = null,
+        sessions: List<TmuxSessionInfo>? = null,
     ): TmuxConsole {
         val host = Host(id = UUID(0, 1), nickname = "tmux host")
         val hostBridge = terminalPageBridge(host)
         val windows = listOf("shell", "vim").mapIndexed { index, name ->
             TmuxWindow(TmuxWindowId(index), index, name, TmuxPaneId(index), terminalPageBridge(host))
         }
-        val tmux = ConsoleTmuxState(hostBridge, mock(TmuxControlSession::class.java), windows, TmuxWindowId(selected), directories = directories, activity = activity)
+        val tmux = ConsoleTmuxState(
+            hostBridge,
+            mock(TmuxControlSession::class.java),
+            windows,
+            TmuxWindowId(selected),
+            directories = directories,
+            activity = activity,
+            currentSession = currentSession,
+            sessions = sessions,
+        )
         val state = MutableStateFlow(ConsoleUiState(bridges = listOf(hostBridge) + otherHosts, isLoading = false, tmux = tmux))
         val viewModel = mock(ConsoleViewModel::class.java)
         `when`(viewModel.uiState).thenReturn(state)
@@ -1232,6 +1246,156 @@ class ConsoleScreenTest {
         composeTestRule.onNodeWithTag("tmux_rename_field").performTextReplacement("")
         composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_window_confirm)).performClick()
         org.mockito.Mockito.verify(console.viewModel).renameTmuxWindow(TmuxWindowId(0), "")
+    }
+
+    @Test
+    fun titleNamesTheHostAndTheTmuxSessionItShows() {
+        val console = showTmuxConsole(selected = 0, currentSession = TmuxSessionRef(TmuxSessionId(0), "main"))
+        composeTestRule.onNodeWithText("tmux host · main").assertIsDisplayed()
+
+        // A rename or a switch announced by tmux changes the title.
+        console.state.update { it.copy(tmux = it.tmux?.copy(currentSession = TmuxSessionRef(TmuxSessionId(2), "work"))) }
+        composeTestRule.onNodeWithText("tmux host · work").assertIsDisplayed()
+        composeTestRule.onNodeWithText("tmux host · main").assertDoesNotExist()
+    }
+
+    @Test
+    fun tmuxSessionsListShowsEachSessionAndSwitchesOnATap() {
+        val now = System.currentTimeMillis() / 1000
+        val sessions = listOf(
+            TmuxSessionInfo(TmuxSessionId(0), "main", 2, otherClients = 0, lastActivitySeconds = now, current = true),
+            TmuxSessionInfo(TmuxSessionId(3), "work", 1, otherClients = 1, lastActivitySeconds = now - 300, current = false),
+        )
+        val console = showTmuxConsole(selected = 0, currentSession = TmuxSessionRef(TmuxSessionId(0), "main"))
+        val activity = composeTestRule.activity
+        openTmuxSessions()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_sessions_title)).assertIsDisplayed()
+        // Listed only while the dialog is open.
+        org.mockito.Mockito.verify(console.viewModel).watchTmuxSessions(true)
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).watchTmuxSessions(false)
+        console.state.update { it.copy(tmux = it.tmux?.copy(sessions = sessions)) }
+
+        composeTestRule.onNodeWithText("main").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription(activity.getString(R.string.console_tmux_session_current)).assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 windows", substring = true).assertIsDisplayed()
+        // Attached: another client than this one, for example a computer.
+        composeTestRule.onNodeWithText("1 window · attached ·", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 windows · attached", substring = true).assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("work").performClick()
+        org.mockito.Mockito.verify(console.viewModel).switchTmuxSession(TmuxSessionId(3))
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_sessions_title)).assertDoesNotExist()
+        org.mockito.Mockito.verify(console.viewModel).watchTmuxSessions(false)
+    }
+
+    @Test
+    fun tmuxSessionsMenuIsOnlyOnTmuxHosts() {
+        val bridge = terminalPageBridge(Host(id = UUID(0, 1), nickname = "plain host"))
+        val viewModel = mock(ConsoleViewModel::class.java)
+        `when`(viewModel.uiState).thenReturn(MutableStateFlow(ConsoleUiState(bridges = listOf(bridge), isLoading = false)))
+        `when`(viewModel.networkStatusMessages).thenReturn(MutableSharedFlow())
+        setContent(mockConsoleViewModel = viewModel)
+        navigateToConsoleScreen(UUID(0, 1))
+
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.button_more_options)).performClick()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_menu_tmux_sessions)).assertDoesNotExist()
+    }
+
+    @Test
+    fun newTmuxSessionNeedsANameTmuxKeeps() {
+        val console = showTmuxConsole(selected = 0, sessions = listOf(TmuxSessionInfo(TmuxSessionId(0), "main", 1, 0, 0L, current = true)))
+        val activity = composeTestRule.activity
+        openTmuxSessions()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_new_session)).performClick()
+        val create = composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_new_session_confirm))
+        create.assertIsNotEnabled()
+
+        val field = composeTestRule.onNodeWithTag("tmux_session_name_field")
+        field.performTextReplacement("v1.2")
+        create.assertIsNotEnabled()
+        field.performImeAction()
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).newTmuxSession(org.mockito.ArgumentMatchers.anyString())
+
+        field.performTextReplacement("build")
+        create.performClick()
+        org.mockito.Mockito.verify(console.viewModel).newTmuxSession("build")
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_sessions_title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun renamingATmuxSessionStartsFromItsName() {
+        val sessions = listOf(
+            TmuxSessionInfo(TmuxSessionId(0), "main", 1, 0, 0L, current = true),
+            TmuxSessionInfo(TmuxSessionId(3), "work", 1, 0, 0L, current = false),
+        )
+        val console = showTmuxConsole(selected = 0, sessions = sessions)
+        val activity = composeTestRule.activity
+        openTmuxSessions()
+        composeTestRule.onNodeWithTag("tmux_session_actions_\$3").performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_session)).performClick()
+
+        val field = composeTestRule.onNodeWithTag("tmux_session_name_field")
+        field.assert(SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("work")))
+        field.performTextReplacement("")
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_rename_session_confirm)).assertIsNotEnabled()
+        field.performTextReplacement("play")
+        field.performImeAction()
+
+        org.mockito.Mockito.verify(console.viewModel).renameTmuxSession(TmuxSessionId(3), "play")
+        // Back to the list, which follows the new name once tmux announced it.
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_sessions_title)).assertIsDisplayed()
+    }
+
+    @Test
+    fun killingATmuxSessionAsksFirstAndWarnsBeforeTheLastOne() {
+        val main = TmuxSessionInfo(TmuxSessionId(0), "main", 1, 0, 0L, current = true)
+        val work = TmuxSessionInfo(TmuxSessionId(3), "work", 1, 0, 0L, current = false)
+        val console = showTmuxConsole(selected = 0, sessions = listOf(main, work))
+        val activity = composeTestRule.activity
+        openTmuxSessions()
+
+        composeTestRule.onNodeWithTag("tmux_session_actions_\$3").performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session)).performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session_confirm, "work")).assertIsDisplayed()
+        composeTestRule.onNodeWithText(activity.getString(R.string.button_cancel)).performClick()
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).killTmuxSession(TmuxSessionId(3), false)
+        composeTestRule.onNodeWithTag("tmux_session_actions_\$3").performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session)).performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session_button)).performClick()
+        org.mockito.Mockito.verify(console.viewModel).killTmuxSession(TmuxSessionId(3), false)
+
+        // Only the shown session is left: killing it disconnects, and the user is told so.
+        console.state.update { it.copy(tmux = it.tmux?.copy(sessions = listOf(main))) }
+        composeTestRule.onNodeWithTag("tmux_session_actions_\$0").performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session)).performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_last_session_confirm, "main")).assertIsDisplayed()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session_button)).performClick()
+        org.mockito.Mockito.verify(console.viewModel).killTmuxSession(TmuxSessionId(0), true)
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_sessions_title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun killDialogNeverCallsASessionTheLastWhileTheListIsUnknown() {
+        val main = TmuxSessionInfo(TmuxSessionId(0), "main", 1, 0, 0L, current = true)
+        val work = TmuxSessionInfo(TmuxSessionId(3), "work", 1, 0, 0L, current = false)
+        val console = showTmuxConsole(selected = 0, sessions = listOf(main, work))
+        val activity = composeTestRule.activity
+        openTmuxSessions()
+        composeTestRule.onNodeWithTag("tmux_session_actions_\$0").performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session)).performClick()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session_confirm, "main")).assertIsDisplayed()
+
+        // The list is gone, for example because the connection attached again: nothing is known about other sessions.
+        console.state.update { it.copy(tmux = it.tmux?.copy(sessions = null)) }
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session_confirm, "main")).assertDoesNotExist()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_last_session_confirm, "main")).assertDoesNotExist()
+        composeTestRule.onNodeWithText(activity.getString(R.string.console_tmux_kill_session_button)).assertDoesNotExist()
+        org.mockito.Mockito.verify(console.viewModel, org.mockito.Mockito.never()).killTmuxSession(TmuxSessionId(0), true)
+    }
+
+    private fun openTmuxSessions() {
+        composeTestRule.onNodeWithContentDescription(composeTestRule.activity.getString(R.string.button_more_options)).performClick()
+        composeTestRule.onNodeWithText(composeTestRule.activity.getString(R.string.console_menu_tmux_sessions)).performClick()
     }
 
     @Test
